@@ -20,7 +20,22 @@ final class ModernLocationBridge extends MethodProxy {
     ModernLocationBridge(String name) { this.name=name; }
     @Override public String getMethodName() { return name; }
     @Override public Object call(Object who, Method method, Object... args) throws Throwable {
-        if (!isFakeLocationEnable()) return super.call(who, method, args);
+        if (!isFakeLocationEnable()) {
+            if (!isAppProcess()) return super.call(who, method, args);
+            // An unconfigured guest must not inherit the host's real-location grant.
+            for (Object arg : args) if (arg instanceof IInterface) {
+                IInterface listener = (IInterface) arg;
+                if (name.equals("unregisterLocationListener")) {
+                    Runnable previous = LISTENERS.remove(listener.asBinder());
+                    if (previous != null) HANDLER.removeCallbacks(previous);
+                }
+                if (name.equals("getCurrentLocation") &&
+                        "android.location.ILocationCallback".equals(listener.asBinder().getInterfaceDescriptor())) {
+                    HANDLER.post(() -> deliverEmpty(listener));
+                }
+            }
+            return MethodProxies.emptyResult(method);
+        }
         if (name.equals("hasProvider") || name.equals("isProviderEnabledForUser") || name.equals("isLocationEnabledForUser")) return true;
         if (name.equals("registerGnssStatusCallback") || name.equals("unregisterGnssStatusCallback")
                 || name.equals("registerGnssNmeaCallback") || name.equals("unregisterGnssNmeaCallback")) return null;
@@ -52,8 +67,15 @@ final class ModernLocationBridge extends MethodProxy {
     }
     private static boolean deliver(Object callback, boolean single) {
         try {
+            if (VirtualLocationManager.get().getMode() == VirtualLocationManager.MODE_CLOSE) {
+                if (single) deliverEmpty(callback);
+                return false;
+            }
             VLocation saved=VirtualLocationManager.get().getLocation();
-            if(saved==null) return false;
+            if(saved==null) {
+                if (single) deliverEmpty(callback);
+                return false;
+            }
             Location location=saved.toSysLocation();
             for(Method m:callback.getClass().getMethods()) {
                 if(single && m.getName().equals("onLocation") && m.getParameterTypes().length==1) {
@@ -65,5 +87,17 @@ final class ModernLocationBridge extends MethodProxy {
             }
         } catch(Throwable error) { android.util.Log.e("CloneBoxLocation","Virtual callback failed",error); }
         return false;
+    }
+
+    private static void deliverEmpty(Object callback) {
+        try {
+            for (Method method : callback.getClass().getMethods()) {
+                if (method.getName().equals("onLocation") && method.getParameterTypes().length == 1) {
+                    method.setAccessible(true); method.invoke(callback, new Object[]{null}); return;
+                }
+            }
+        } catch (Throwable error) {
+            android.util.Log.e("CloneBoxLocation", "Empty location callback failed", error);
+        }
     }
 }

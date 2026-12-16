@@ -93,6 +93,7 @@ public class LocationManagerStub extends BinderInvocationProxy {
             if (isFakeLocationEnable()) {
                 return mDefValue;
             }
+            if (isAppProcess()) return MethodProxies.emptyResult(method);
             return super.call(who, method, args);
         }
     }

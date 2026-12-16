@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TOOLS = "{http://schemas.android.com/tools}"
+FOREGROUND = {"ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"}
 FORBIDDEN = {
     "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE",
     "MANAGE_MEDIA", "ACCESS_MEDIA_LOCATION", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO",
@@ -32,6 +33,7 @@ def inspect(path: Path, is_host: bool) -> tuple[list[str], int]:
     errors = []
     document = ET.parse(path).getroot()
     permission_count = 0
+    requested = set()
     for element in document:
         if not element.tag.startswith("uses-permission"):
             continue
@@ -39,7 +41,11 @@ def inspect(path: Path, is_host: bool) -> tuple[list[str], int]:
             continue
         name = element.get(ANDROID + "name", "")
         permission_count += 1
-        if name.startswith("android.permission.") and name.rsplit(".", 1)[1] in FORBIDDEN:
+        if not name.startswith("android.permission."):
+            continue
+        short = name.rsplit(".", 1)[1]
+        requested.add(short)
+        if short in FORBIDDEN and not (is_host and short in FOREGROUND):
             errors.append(f"Sensitive phone-wide permission is packaged: {name}")
 
     application = document.find("application")
@@ -47,6 +53,13 @@ def inspect(path: Path, is_host: bool) -> tuple[list[str], int]:
         return ["Manifest has no application element"], permission_count
     if is_host and application.get(ANDROID + "allowBackup") != "false":
         errors.append("Host backup must explicitly be disabled for private clone/photo data")
+    if is_host:
+        if not FOREGROUND.issubset(requested):
+            errors.append("Missing the foreground approximate/precise permission pair")
+        for page in (".LocationActivity", ".AppPickerActivity"):
+            if not any(n.get(ANDROID + "name", "").endswith(page) and
+                       n.get(ANDROID + "exported") == "false" for n in application.findall("activity")):
+                errors.append(f"Missing private host activity: {page}")
     pickers = [node for node in application.findall("activity")
                if node.get(ANDROID + "name", "").endswith(".SelectedPhotoPickerActivity")]
     for node in pickers:

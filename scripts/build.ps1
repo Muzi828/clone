@@ -13,10 +13,12 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $projectDir 'local.properties'), "sdk.dir=$sdkSetting`n")
     if (-not $SkipTests) {
         New-Item -ItemType Directory -Force -Path 'build/core-tests' | Out-Null
-        & "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -d build/core-tests app/src/main/java/com/clonebox/app/Coordinates.java tests/CoordinatesTest.java
+        & "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -d build/core-tests app/src/main/java/com/clonebox/app/Coordinates.java tests/CoordinatesTest.java app/src/main/java/com/clonebox/app/MapProjection.java tests/MapProjectionTest.java
         if ($LASTEXITCODE -ne 0) { throw 'Core test compilation failed' }
         & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests CoordinatesTest
         if ($LASTEXITCODE -ne 0) { throw 'Core tests failed' }
+        & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests MapProjectionTest
+        if ($LASTEXITCODE -ne 0) { throw 'Map projection tests failed' }
     }
     & $gradleBin --no-daemon :app:assembleDebug :probe:assembleDebug
     if ($LASTEXITCODE -ne 0) { throw 'Android build failed' }

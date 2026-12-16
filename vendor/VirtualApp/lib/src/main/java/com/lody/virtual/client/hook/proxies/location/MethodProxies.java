@@ -1,3 +1,4 @@
+// CloneBox modification notice: guest fallback reads return no location; see THIRD_PARTY.md and repository history.
 package com.lody.virtual.client.hook.proxies.location;
 
 import android.location.LocationManager;
@@ -23,6 +24,21 @@ import mirror.android.location.LocationRequestL;
  */
 @SuppressWarnings("ALL")
 public class MethodProxies {
+
+    /** No real-location service fallback for an unconfigured virtual app. */
+    static Object emptyResult(Method method) {
+        Class<?> type = method.getReturnType();
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == float.class) return 0f;
+        if (type == double.class) return 0d;
+        if (type == short.class) return (short) 0;
+        if (type == byte.class) return (byte) 0;
+        if (type == char.class) return (char) 0;
+        if (List.class.isAssignableFrom(type)) return java.util.Collections.emptyList();
+        return null;
+    }
 
     private static void fixLocationRequest(LocationRequest request) {
         if (request != null) {
@@ -60,6 +76,7 @@ public class MethodProxies {
                 GPSListenerThread.get().addListenerTransport(locationManager);
                 return true;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -72,6 +89,7 @@ public class MethodProxies {
 
         @Override
         public Object call(final Object who, Method method, Object... args) throws Throwable {
+            if (VirtualCore.get().isVAppProcess() && !isFakeLocationEnable()) return emptyResult(method);
             if (Build.VERSION.SDK_INT > Build.VERSION_CODES.JELLY_BEAN) {
                 LocationRequest request = (LocationRequest) args[0];
                 fixLocationRequest(request);
@@ -90,6 +108,7 @@ public class MethodProxies {
                 args[3] = VirtualCore.get().getContext().getPackageName();
             }
             
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -106,6 +125,7 @@ public class MethodProxies {
                 // TODO
                 return 0;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -118,6 +138,7 @@ public class MethodProxies {
 
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
+            if (VirtualCore.get().isVAppProcess() && !isFakeLocationEnable()) return null;
             if (!(args[0] instanceof String)) {
                 LocationRequest request = (LocationRequest) args[0];
                 fixLocationRequest(request);
@@ -130,6 +151,7 @@ public class MethodProxies {
                     return null;
                 }
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -156,6 +178,7 @@ public class MethodProxies {
 
         @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
+            if (VirtualCore.get().isVAppProcess() && !isFakeLocationEnable()) return java.util.Collections.emptyList();
             return PROVIDERS;
         }
     }
@@ -182,6 +205,7 @@ public class MethodProxies {
                 return false;
 
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -205,6 +229,7 @@ public class MethodProxies {
             if (isFakeLocationEnable()) {
                 return LocationManager.GPS_PROVIDER;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -224,6 +249,7 @@ public class MethodProxies {
             if (isFakeLocationEnable()) {
                 return 0;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -240,6 +266,7 @@ public class MethodProxies {
             if (isFakeLocationEnable()) {
                 return true;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
     }
@@ -262,6 +289,7 @@ public class MethodProxies {
         public Object call(Object who, Method method, Object... args) throws Throwable {
             MethodParameterUtils.replaceFirstAppPkg(args);
             if (!isFakeLocationEnable()) {
+                if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
                 return super.call(who, method, args);
             }
             Object transport = ArrayUtils.getFirst(args, mirror.android.location.LocationManager.GnssStatusListenerTransport.TYPE);
@@ -309,6 +337,7 @@ public class MethodProxies {
             if (isFakeLocationEnable()) {
                 return true;
             }
+            if (VirtualCore.get().isVAppProcess()) return emptyResult(method);
             return super.call(who, method, args);
         }
 

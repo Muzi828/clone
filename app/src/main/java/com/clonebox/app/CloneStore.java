@@ -38,10 +38,10 @@ final class CloneStore {
             c.name = name; writeLocked(records); return c;
         }
     }
-    CloneRecord location(int userId, Coordinates point) throws Exception {
+    CloneRecord location(int userId, Coordinates point, String address) throws Exception {
         synchronized (LOCK) {
             List<CloneRecord> records = readLocked(); CloneRecord c = find(records, userId);
-            c.latitude = point.latitude; c.longitude = point.longitude;
+            c.address = address; c.latitude = point.latitude; c.longitude = point.longitude;
             writeLocked(records); return c;
         }
     }

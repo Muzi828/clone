@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Exercise the real debug APK UI on an explicitly selected Android emulator.
+
+Only synthetic probe data is used. No root, blanket permission grants, app-data
+clears, real-phone actions, or production APK changes are performed. Evidence
+includes screenshots, UI hierarchies, package permissions and logcat.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+import xml.etree.ElementTree as ET
+
+
+APP = "com.clonebox.app"
+PROBE = "com.clonebox.probe"
+TEST_NAME = "CloneBox-UI-A"
+LATITUDE, LONGITUDE = "31.230400", "121.473700"
+
+
+class UiSmoke:
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.output = Path(args.output).resolve()
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.adb = args.adb
+        self.serial = args.serial
+        self.verified_emulator = False
+        self.report = {"scope": "Emulator UI and saved configuration; not Xiaomi device acceptance",
+                       "serial": self.serial, "checks": [], "screenshots": [],
+                       "probeRuntime": {"status": "not_requested"}}
+        self.width, self.height = 1080, 2400
+
+    def command(self, *args: str, timeout: int = 40, check: bool = True,
+                binary: bool = False) -> subprocess.CompletedProcess:
+        result = subprocess.run([self.adb, "-s", self.serial, *map(str, args)],
+                                capture_output=True, text=not binary, timeout=timeout)
+        if check and result.returncode:
+            message = result.stderr.decode(errors="replace") if binary else result.stderr
+            raise RuntimeError(f"adb {' '.join(args[:4])} failed: {message.strip()}")
+        return result
+
+    def shell(self, *args: str, **kwargs) -> str:
+        return self.command("shell", *args, **kwargs).stdout.strip()
+
+    def save_report(self):
+        (self.output / "result.json").write_text(
+            json.dumps(self.report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def check(self, name: str, passed: bool, detail: str):
+        self.report["checks"].append({"name": name, "passed": passed, "detail": detail})
+        self.save_report()
+        print(f"{'PASS' if passed else 'FAIL'} {name}: {detail}", flush=True)
+        if not passed:
+            raise AssertionError(f"{name}: {detail}")
+
+    def verify_emulator(self):
+        if not re.fullmatch(r"emulator-\d+", self.serial):
+            raise RuntimeError("Refusing to interact with a serial that is not an emulator.")
+        qemu = self.shell("getprop", "ro.kernel.qemu")
+        qemu_boot = self.shell("getprop", "ro.boot.qemu")
+        if qemu != "1" and qemu_boot != "1":
+            raise RuntimeError("Refusing device actions: selected device is not an Android emulator.")
+        api = int(self.shell("getprop", "ro.build.version.sdk"))
+        if api not in (34, 35):
+            raise RuntimeError(f"Expected Android 14/15 test emulator, got API {api}.")
+        self.verified_emulator = True
+        self.report["device"] = {
+            "api": api, "model": self.shell("getprop", "ro.product.model"),
+            "abi": self.shell("getprop", "ro.product.cpu.abi"),
+            "fingerprint": self.shell("getprop", "ro.build.fingerprint")}
+        size = re.findall(r"(\d+)x(\d+)", self.shell("wm", "size"))
+        if size:
+            self.width, self.height = map(int, size[-1])
+        self.check("emulator_guard", True, f"Verified API {api}, {self.serial}; no real phone selected")
+
+    def hierarchy(self) -> ET.Element:
+        last_error = None
+        for _ in range(3):
+            try:
+                self.command("shell", "uiautomator", "dump", "/sdcard/clonebox-ui-smoke.xml", timeout=25)
+                raw = self.shell("cat", "/sdcard/clonebox-ui-smoke.xml")
+                return ET.fromstring(raw)
+            except (RuntimeError, ET.ParseError, subprocess.TimeoutExpired) as error:
+                last_error = error
+                time.sleep(1)
+        raise RuntimeError(f"Cannot read UI hierarchy: {last_error}")
+
+    @staticmethod
+    def visible_text(tree: ET.Element) -> str:
+        return "\n".join(" ".join((node.get("text", ""), node.get("content-desc", "")))
+                         for node in tree.iter("node"))
+
+    def capture(self, stage: str):
+        stage = re.sub(r"[^a-zA-Z0-9_-]", "_", stage)
+        directory = self.output / stage
+        directory.mkdir(exist_ok=True)
+        tree = self.hierarchy()
+        ET.ElementTree(tree).write(directory / "hierarchy.xml", encoding="utf-8", xml_declaration=True)
+        (directory / "visible-text.txt").write_text(self.visible_text(tree), encoding="utf-8")
+        # The console captures only this synthetic emulator's displayed framebuffer.
+        # Debug APKs also permit guest screenshots; release FLAG_SECURE is not changed.
+        result = self.command("emu", "screenrecord", "screenshot", str(directory), check=False)
+        (directory / "screenshot-console.txt").write_text(result.stdout + result.stderr, encoding="utf-8")
+        images = list(directory.glob("*.png"))
+        method = "emulator-console"
+        if not images:
+            image = self.command("exec-out", "screencap", "-p", binary=True).stdout
+            if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("Device did not produce a PNG screenshot.")
+            path = directory / "screen.png"
+            path.write_bytes(image)
+            images = [path]
+            method = "debug-guest-screencap"
+        self.report["screenshots"].append({"stage": stage, "method": method,
+                                          "files": [str(p.relative_to(self.output)) for p in images]})
+        self.save_report()
+        return tree
+
+    def find(self, names: list[str], tree: ET.Element | None = None,
+             exact: bool = False, class_name: str | None = None):
+        tree = tree if tree is not None else self.hierarchy()
+        for name in names:
+            candidates = []
+            for node in tree.iter("node"):
+                if node.get("enabled") == "false":
+                    continue
+                if class_name and node.get("class") != class_name:
+                    continue
+                values = (node.get("text", ""), node.get("content-desc", ""), node.get("resource-id", ""))
+                if any(value == name if exact else name in value for value in values):
+                    bounds = list(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+                    if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                        candidates.append(node)
+            if candidates:
+                candidates.sort(key=lambda n: n.get("clickable") != "true")
+                return candidates[0]
+        return None
+
+    def wait_for(self, names: list[str], timeout: int = 45, exact: bool = False):
+        end = time.monotonic() + timeout
+        last = ""
+        while time.monotonic() < end:
+            tree = self.hierarchy()
+            last = self.visible_text(tree)
+            error = self.find(["操作未完成"], tree, exact=True)
+            if error is not None:
+                raise RuntimeError(f"Application reported failure: {last}")
+            match = self.find(names, tree, exact=exact)
+            if match is not None:
+                return match
+            time.sleep(1)
+        raise TimeoutError(f"Expected one of {names}; last UI text: {last}")
+
+    def tap_node(self, node):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+        self.shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        time.sleep(0.5)
+
+    def tap(self, names: list[str], timeout: int = 25, exact: bool = False):
+        self.tap_node(self.wait_for(names, timeout=timeout, exact=exact))
+
+    def replace_text(self, node, text: str):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", text):
+            raise ValueError("Smoke test text must be ASCII without shell metacharacters.")
+        self.tap_node(node)
+        self.shell("input", "keyevent", "KEYCODE_MOVE_END")
+        count = min(120, len(node.get("text", "")) + 5)
+        self.shell("input", "keyevent", *(["KEYCODE_DEL"] * count))
+        self.shell("input", "text", text)
+
+    def relaunch_home(self):
+        self.shell("am", "force-stop", APP)
+        self.shell("am", "start", "-W", "-n", f"{APP}/.MainActivity", timeout=45)
+        self.wait_for(["添加分身", "从已安装应用创建分身"], timeout=60)
+
+    def manual_coordinates(self, stage: str):
+        self.tap(["手动输入"], exact=True)
+        tree = self.hierarchy()
+        fields = [n for n in tree.iter("node") if n.get("class") == "android.widget.EditText"]
+        if len(fields) != 3:
+            raise RuntimeError(f"Expected latitude, longitude and optional place name fields, found {len(fields)}")
+        self.replace_text(fields[0], LATITUDE)
+        # Re-read after keyboard resizing so the second field has current bounds.
+        fields = [n for n in self.hierarchy().iter("node") if n.get("class") == "android.widget.EditText"]
+        self.replace_text(fields[1], LONGITUDE)
+        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.capture(stage + "-input")
+        self.tap(["确定"], exact=True)
+        self.wait_for(["手动输入"], exact=True)
+        self.capture(stage + "-map")
+
+    def persisted_clone(self):
+        raw = self.shell("run-as", APP, "cat", "files/clones.json")
+        records = json.loads(raw)
+        matching = [r for r in records if r.get("package") == PROBE and r.get("name") == TEST_NAME]
+        if len(matching) != 1:
+            raise RuntimeError("Expected one uniquely named synthetic probe clone.")
+        (self.output / "synthetic-clones.json").write_text(raw + "\n", encoding="utf-8")
+        return matching[0]
+
+    def observe_probe(self):
+        try:
+            self.tap([TEST_NAME], exact=True)
+            self.wait_for(["重新读取验收数据", "空间标识（两个分身应不同，重开后不变）"], timeout=45)
+            tree = self.capture("10-probe-runtime")
+            text = self.visible_text(tree)
+            coordinates_match = "31.2304" in text and "121.4737" in text
+            self.report["probeRuntime"] = {
+                "status": "passed" if coordinates_match else "failed",
+                "coordinatesObserved": coordinates_match,
+                "detail": "Probe UI opened; compare screenshot and GPS callback with saved coordinates"}
+            if self.args.require_probe and not coordinates_match:
+                raise AssertionError("Probe UI did not show the configured coordinates.")
+        except Exception as error:
+            self.report["probeRuntime"] = {"status": "failed", "detail": str(error)}
+            try:
+                self.capture("10-probe-runtime-failure")
+            except Exception:
+                pass
+            if self.args.require_probe:
+                raise
+        finally:
+            self.save_report()
+
+    def run(self):
+        self.verify_emulator()
+        for apk in (self.args.app_apk, self.args.probe_apk):
+            if not Path(apk).is_file():
+                raise FileNotFoundError(apk)
+            self.command("install", "-r", "-t", str(Path(apk).resolve()), timeout=90)
+        self.relaunch_home()
+        self.capture("01-home")
+        self.check("launcher_ui", True, "Actual installed debug APK rendered its home screen")
+
+        self.tap(["权限设置"], exact=True)
+        self.capture("02-permissions-initial")
+        (self.output / "package-permissions-initial.txt").write_text(
+            self.shell("dumpsys", "package", APP), encoding="utf-8")
+        self.check("permission_settings", True, "Permission page reached without blanket adb permission grants")
+
+        self.relaunch_home()
+        self.tap(["位置保护"], exact=True)
+        self.wait_for(["手动输入"], exact=True)
+        time.sleep(5)  # Give network map tiles a bounded chance to render.
+        self.capture("03-map-overview")
+        self.manual_coordinates("04-map-coordinate")
+        self.check("map_manual_entry", True, "Typed WGS84 latitude/longitude through the displayed dialog")
+
+        self.relaunch_home()
+        self.tap(["添加分身"], exact=True)
+        self.wait_for(["允许读取应用列表"], exact=True)
+        tree = self.capture("05-picker-before-consent")
+        self.check("installed_apps_consent_gate", self.find([PROBE], tree) is None,
+                   "Probe app is not listed before the user opts in")
+        self.tap(["允许读取应用列表"], exact=True)
+        search = self.wait_for(["搜索应用名称或包名"])
+        self.replace_text(search, PROBE)
+        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.wait_for(["选择 分身验收探针，com.clonebox.probe"], exact=True)
+        self.capture("06-picker-after-consent")
+        self.tap(["选择 分身验收探针，com.clonebox.probe"], exact=True)
+        self.wait_for(["创建"], exact=True)
+        fields = [n for n in self.hierarchy().iter("node") if n.get("class") == "android.widget.EditText"]
+        if len(fields) != 1:
+            raise RuntimeError("Expected one clone-name field in the create dialog.")
+        self.replace_text(fields[0], TEST_NAME)
+        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.capture("07-create-dialog")
+        self.tap(["创建"], exact=True)
+        self.wait_for(["手动输入", TEST_NAME], timeout=90)
+        tree = self.capture("08-clone-created")
+        if self.find(["手动输入"], tree, exact=True) is None:
+            self.tap([TEST_NAME], exact=True)
+        self.manual_coordinates("09-clone-coordinate")
+        self.tap(["应用到此分身"], exact=True)
+        self.wait_for(["添加分身", TEST_NAME], timeout=60)
+        self.relaunch_home()
+        self.wait_for([TEST_NAME], exact=True)
+        self.capture("09-clone-saved-home")
+        record = self.persisted_clone()
+        self.check("clone_and_coordinates_persisted",
+                   abs(float(record.get("latitude", 999)) - float(LATITUDE)) < 0.000001
+                   and abs(float(record.get("longitude", 999)) - float(LONGITUDE)) < 0.000001,
+                   "Created the probe clone through the UI; saved coordinates survive process restart")
+        self.observe_probe()
+
+    def finish(self, error: Exception | None):
+        self.report["uiResult"] = "failed" if error else "passed"
+        if error:
+            self.report["failure"] = str(error)
+            (self.output / "failure-trace.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            if self.verified_emulator:
+                try:
+                    self.capture("99-failure")
+                except Exception as evidence_error:
+                    self.report["evidenceError"] = str(evidence_error)
+        for name, args in {
+            "logcat.txt": ("logcat", "-d", "-v", "threadtime"),
+            "activity-state.txt": ("shell", "dumpsys", "activity", "activities"),
+        }.items():
+            if not self.verified_emulator:
+                continue
+            try:
+                result = self.command(*args, check=False)
+                (self.output / name).write_text(result.stdout + result.stderr, encoding="utf-8")
+            except Exception:
+                pass
+        self.save_report()
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as summary:
+                summary.write(f"### Android emulator UI smoke\n\nUI result: **{self.report['uiResult']}**. "
+                              f"Probe runtime observation: **{self.report['probeRuntime']['status']}**.\n\n")
+                for result in self.report["checks"]:
+                    summary.write(f"- {'PASS' if result['passed'] else 'FAIL'}: {result['name']}\n")
+                summary.write("\nScreenshots, UI XML and logs are in the workflow artifact. "
+                              "These results do not establish Xiaomi or third-party-app compatibility.\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True, help="Explicit emulator serial; real devices are refused")
+    parser.add_argument("--adb", default=shutil.which("adb") or "adb")
+    parser.add_argument("--app-apk", required=True)
+    parser.add_argument("--probe-apk", required=True)
+    parser.add_argument("--output", default="build/ui-smoke")
+    parser.add_argument("--require-probe", action="store_true",
+                        help="Also fail the job unless the cloned probe displays the selected coordinates")
+    smoke = UiSmoke(parser.parse_args())
+    try:
+        smoke.run()
+    except Exception as error:
+        smoke.finish(error)
+        print(f"UI smoke failed: {error}", file=sys.stderr, flush=True)
+        return 1
+    smoke.finish(None)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

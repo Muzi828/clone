@@ -116,7 +116,11 @@ final class CloneEngine {
         if (!VirtualCore.get().isAppInstalledAsUser(c.userId, c.packageName))
             throw new IllegalStateException("分身已缺失，请删除本条记录后重新创建。");
         configureStorage(c);
-        location(c, new Coordinates(c.latitude, c.longitude));
+        VirtualLocationManager manager = VirtualLocationManager.get();
+        VLocation saved = manager.getLocation(c.userId, c.packageName);
+        if (saved == null || saved.latitude != c.latitude || saved.longitude != c.longitude
+                || manager.getMode(c.userId, c.packageName) != VirtualLocationManager.MODE_USE_SELF)
+            location(c, new Coordinates(c.latitude, c.longitude));
         Intent intent = VirtualCore.get().getLaunchIntent(c.packageName, c.userId);
         if (intent == null) throw new IllegalStateException("没有可启动的入口，请检查应用兼容性。");
         return VActivityManager.get().startActivity(intent, c.userId);

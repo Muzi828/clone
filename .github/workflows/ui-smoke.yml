@@ -1,0 +1,129 @@
+name: Android emulator UI smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: Android emulator API level
+        type: choice
+        default: '34'
+        options: ['34', '35']
+      require_probe:
+        description: Also require the cloned probe to return the configured coordinates
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ui:
+    name: Android ${{ inputs.api_level }} actual UI and screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - name: Check out complete source
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Install build tools and Android test image
+        shell: bash
+        env:
+          TEST_API: ${{ inputs.api_level }}
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null < <(yes)
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" \
+            'platform-tools' 'emulator' 'platforms;android-30' 'platforms;android-35' \
+            'build-tools;35.0.0' 'ndk;21.4.7075529' \
+            "system-images;android-$TEST_API;google_apis;x86_64"
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :app:assembleDebug :probe:assembleDebug
+
+      - name: Start an isolated Android emulator
+        shell: bash
+        env:
+          TEST_API: ${{ inputs.api_level }}
+        run: |
+          set -euo pipefail
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/clonebox-ui-avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME" build/ui-smoke
+          test -e /dev/kvm
+          # This is an ephemeral GitHub runner, not the developer's Windows machine.
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name clonebox-ui --device pixel_6 \
+            --package "system-images;android-$TEST_API;google_apis;x86_64"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd clonebox-ui -port 5554 \
+            -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
+            -camera-back none -camera-front none -memory 2048 -cores 2 -no-metrics \
+            > build/ui-smoke/emulator.log 2>&1 &
+          echo "$!" > build/ui-smoke/emulator.pid
+          python3 - <<'PY'
+          import subprocess, time
+          adb = ['adb', '-s', 'emulator-5554']
+          deadline = time.monotonic() + 360
+          while time.monotonic() < deadline:
+              result = subprocess.run(adb + ['shell', 'getprop', 'sys.boot_completed'],
+                                      capture_output=True, text=True, timeout=15)
+              if result.stdout.strip() == '1':
+                  break
+              time.sleep(3)
+          else:
+              raise SystemExit('Android emulator did not finish booting within 360 seconds')
+          qemu = subprocess.check_output(adb + ['shell', 'getprop', 'ro.kernel.qemu'], text=True).strip()
+          if qemu != '1':
+              raise SystemExit('Refusing non-emulator device')
+          subprocess.run(adb + ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], check=True)
+          subprocess.run(adb + ['shell', 'input', 'keyevent', 'KEYCODE_MENU'], check=True)
+          for name in ('window_animation_scale', 'transition_animation_scale', 'animator_duration_scale'):
+              subprocess.run(adb + ['shell', 'settings', 'put', 'global', name, '0'], check=True)
+          PY
+
+      - name: Exercise actual APK UI and capture evidence
+        shell: bash
+        env:
+          REQUIRE_PROBE: ${{ inputs.require_probe }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$REQUIRE_PROBE" == 'true' ]]; then args+=(--require-probe); fi
+          python3 scripts/ui-smoke.py --serial emulator-5554 \
+            --app-apk app/build/outputs/apk/debug/app-debug.apk \
+            --probe-apk probe/build/outputs/apk/debug/probe-debug.apk \
+            --output build/ui-smoke "${args[@]}"
+
+      - name: Stop only the workflow emulator
+        if: always()
+        shell: bash
+        run: adb -s emulator-5554 emu kill || true
+
+      - name: Upload screenshots, UI hierarchies, logs and test APKs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ui-smoke-api${{ inputs.api_level }}-${{ github.run_id }}
+          path: |
+            build/ui-smoke/
+            app/build/outputs/apk/debug/app-debug.apk
+            probe/build/outputs/apk/debug/probe-debug.apk
+          if-no-files-found: warn
+          retention-days: 14
