@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>me.weishu.exposed</groupId>
+  <artifactId>exposed-core</artifactId>
+  <version>0.8.1</version>
+  <packaging>aar</packaging>
+  <dependencies>
+    <dependency>
+      <groupId>me.weishu.exposed</groupId>
+      <artifactId>exposed-xposedapi</artifactId>
+      <version>0.4.5</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>me.weishu</groupId>
+      <artifactId>epic</artifactId>
+      <version>0.8.1-c</version>
+      <scope>runtime</scope>
+      <exclusions>
+        <exclusion>
+          <artifactId>exposed-xposedapi</artifactId>
+          <groupId>me.weishu.exposed</groupId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>com.getkeepsafe.relinker</groupId>
+      <artifactId>relinker</artifactId>
+      <version>1.2.3</version>
+      <scope>runtime</scope>
+    </dependency>
+  </dependencies>
+</project>

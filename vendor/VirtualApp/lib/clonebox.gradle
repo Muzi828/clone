@@ -1,0 +1,21 @@
+plugins { id 'com.android.library' }
+android {
+    namespace 'com.lody.virtual'
+    compileSdk 30
+    buildToolsVersion '35.0.0'
+    ndkVersion '21.4.7075529'
+    defaultConfig {
+        minSdk 26
+        externalNativeBuild { ndkBuild { abiFilters 'arm64-v8a', 'x86_64' } }
+    }
+    buildFeatures { aidl true; buildConfig true }
+    externalNativeBuild { ndkBuild { path file('src/main/jni/Android.mk') } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    lint { abortOnError false }
+}
+dependencies {
+    implementation 'me.weishu:free_reflection:3.0.1'
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
+}
+// Compile the complete framework compatibility stub set on each Java rebuild.
+tasks.withType(JavaCompile).configureEach { options.incremental = false }

@@ -1,0 +1,11 @@
+CloneBox
+Copyright 2026 CloneBox contributors
+
+Original CloneBox host application, probe, build scripts and documentation are
+provided under the Apache License, Version 2.0 in LICENSE.
+
+Vendored code and modifications retain their applicable original licenses.
+In particular, Substrate native source carries LGPL-3.0-or-later terms; the
+top-level Apache license does not replace those terms. See THIRD_PARTY.md,
+third_party/licenses/ and source-file notices for component-specific attribution,
+licenses, provenance and corresponding source locations.

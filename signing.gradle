@@ -1,0 +1,18 @@
+def keyFilePath = System.getenv('CLONEBOX_KEYSTORE_FILE')
+android {
+    signingConfigs {
+        if (keyFilePath) {
+            stableRelease {
+                storeFile file(keyFilePath)
+                storePassword System.getenv('CLONEBOX_STORE_PASSWORD')
+                keyAlias System.getenv('CLONEBOX_KEY_ALIAS')
+                keyPassword System.getenv('CLONEBOX_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keyFilePath) signingConfig signingConfigs.stableRelease
+        }
+    }
+}

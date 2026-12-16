@@ -1,0 +1,15 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.clonebox.probe'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'com.clonebox.probe'
+        minSdk 34
+        targetSdk 33
+        versionCode 1
+        versionName '0.1.0-preview.1'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+apply from: rootProject.file('signing.gradle')

@@ -1,0 +1,49 @@
+[
+  {
+    "file": "third_party/licenses/FreeReflection-3.0.1-MIT.txt",
+    "source_url": "https://raw.githubusercontent.com/tiann/FreeReflection/f1a175e231bd50866e8521772b264ec58f287336/LICENSE",
+    "sha256": "b3ded9b9e65344118b8ea7ffb15006e2919de62dc461c9f10f6bbfc73032b579"
+  },
+  {
+    "file": "third_party/licenses/HiddenApiBypass-6.1-Apache-2.0.txt",
+    "source_url": "https://raw.githubusercontent.com/LSPosed/AndroidHiddenApiBypass/71aaad4ce558530b4788da67d0e3d9bb3596e9d3/LICENSE",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "file": "third_party/licenses/LGPL-3.0.txt",
+    "source_url": "https://raw.githubusercontent.com/gcc-mirror/gcc/master/COPYING3.LIB",
+    "sha256": "a853c2ffec17057872340eee242ae4d96cbf2b520ae27d903e1b2fef1a5f9d1c"
+  },
+  {
+    "file": "third_party/licenses/GPL-3.0.txt",
+    "source_url": "https://raw.githubusercontent.com/gcc-mirror/gcc/master/COPYING3",
+    "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+  },
+  {
+    "file": "third_party/licenses/Facebook-libfb-BSD.txt",
+    "source_url": "https://raw.githubusercontent.com/facebook/react-native/v0.50.0/LICENSE",
+    "sha256": "26e880f56b2add3142fbd8e1dfb08ab09a9a08ba21ef7103ea7311175b7f0e1b"
+  },
+  {
+    "file": "third_party/licenses/Facebook-libfb-PATENTS.txt",
+    "source_url": "https://raw.githubusercontent.com/facebook/react-native/v0.50.0/PATENTS",
+    "sha256": "d00f3e0acf19fad8194d560b260182ed294981a923893e7455f5895b8a011205"
+  },
+  {
+    "file": "third_party/licenses/HDE64-BSD-2-Clause.txt",
+    "source_url": "https://github.com/TsudaKageyu/minhook/blob/master/LICENSE.txt",
+    "note": "Verbatim HDE64 section from MinHook third-party license; original vendored HDE64 revision is unspecified.",
+    "sha256": "f9fdcbff6e0ff5cef66b22742777a34bebc48975c72b6ec874642745af9a36a3"
+  },
+  {
+    "file": "third_party/licenses/And64InlineHook-MIT.txt",
+    "source_url": "https://github.com/ISEKHON/VirtualApp/blob/b3c634ad7941765df3da84a207aca94b7861afae/lib/src/main/jni/A64Inlinehook/And64InlineHook.cpp",
+    "note": "License block extracted verbatim from vendored source.",
+    "sha256": "d617a28117901ee15e99d6eecbb752eebd44403cb6298950ead9384fa2411897"
+  },
+  {
+    "file": "third_party/licenses/VirtualApp-Apache-2.0.txt",
+    "source_url": "https://github.com/ISEKHON/VirtualApp/blob/b3c634ad7941765df3da84a207aca94b7861afae/LICENSE",
+    "sha256": "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+  }
+]

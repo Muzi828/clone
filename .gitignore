@@ -1,0 +1,16 @@
+.toolchain/
+.gradle/
+**/build/
+**/.cxx/
+local.properties
+*.jks
+*.keystore
+vendor/**/.git/
+vendor/BlackBox/
+dist/
+*.log
+**/__pycache__/
+/vendor/VirtualApp/*
+!/vendor/VirtualApp/lib/
+!/vendor/VirtualApp/LICENSE
+!/vendor/VirtualApp/README.md
