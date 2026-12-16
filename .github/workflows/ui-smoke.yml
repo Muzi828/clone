@@ -9,7 +9,7 @@ on:
         default: '34'
         options: ['34', '35']
       require_probe:
-        description: Also require the cloned probe to return the configured coordinates
+        description: Verify two probe clones with distinct data, locations and private media
         type: boolean
         default: false
 
