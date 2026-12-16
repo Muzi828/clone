@@ -24,6 +24,7 @@ FORBIDDEN = {
     "MANAGE_MEDIA", "ACCESS_MEDIA_LOCATION", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO",
     "READ_MEDIA_AUDIO", "READ_MEDIA_VISUAL_USER_SELECTED", "ACCESS_FINE_LOCATION",
     "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "ACCESS_MOCK_LOCATION",
+    "INSTALL_PACKAGES", "DELETE_PACKAGES", "REQUEST_DELETE_PACKAGES",
     "READ_CONTACTS", "WRITE_CONTACTS", "READ_SMS", "RECEIVE_SMS", "SEND_SMS",
     "READ_CALL_LOG", "WRITE_CALL_LOG", "READ_PHONE_STATE", "GET_ACCOUNTS",
 }
@@ -56,7 +57,12 @@ def inspect(path: Path, is_host: bool) -> tuple[list[str], int]:
     if is_host:
         if not FOREGROUND.issubset(requested):
             errors.append("Missing the foreground approximate/precise permission pair")
-        for page in (".LocationActivity", ".AppPickerActivity"):
+        if "REQUEST_INSTALL_PACKAGES" not in requested:
+            errors.append("Missing user-confirmed installer permission")
+        if not any(n.get(ANDROID + "name", "").endswith(".InstallResultReceiver")
+                   and n.get(ANDROID + "exported") == "false" for n in application.findall("receiver")):
+            errors.append("Missing private installation status receiver")
+        for page in (".LocationActivity", ".AppPickerActivity", ".UpdateActivity"):
             if not any(n.get(ANDROID + "name", "").endswith(page) and
                        n.get(ANDROID + "exported") == "false" for n in application.findall("activity")):
                 errors.append(f"Missing private host activity: {page}")

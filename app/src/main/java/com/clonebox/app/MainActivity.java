@@ -360,7 +360,20 @@ public final class MainActivity extends Activity {
         return s.toString();
     }
     void diagnostics() {
-        begin("兼容性与帮助", "设备诊断"); LinearLayout box = card(page);
+        begin("分身空间", "我的");
+        LinearLayout version = card(page);
+        LinearLayout head = new Ui(this).stack(false);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher); head.addView(logo,dp(50),dp(50));
+        LinearLayout info = column(); info.setPadding(dp(14),0,0,0);
+        text(info,"分身空间",19,INK).setTypeface(null,Typeface.BOLD);
+        text(info,"当前版本  "+AppUpdate.versionName(this),13,MUTED);
+        head.addView(info,new LinearLayout.LayoutParams(0,-2,1)); version.addView(head);
+        gap(version,18);
+        Button update=button(version,"检查更新",()->startActivity(new Intent(this,UpdateActivity.class)));
+        update.setBackground(new Ui(this).bg(Ui.YELLOW,24)); update.setTextColor(INK);
+        LinearLayout box = card(page);
+        text(box,"设备诊断",18,INK); gap(box,8);
         text(box, report(), 13, INK).setTextIsSelectable(true);
         button(page, "权限设置", this::permissions);
         button(page, "导出诊断文本", () -> { Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE);
