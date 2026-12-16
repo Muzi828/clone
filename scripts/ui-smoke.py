@@ -38,6 +38,7 @@ class UiSmoke:
                        "serial": self.serial, "checks": [], "screenshots": [],
                        "probeRuntime": {"status": "not_requested"}}
         self.width, self.height = 1080, 2400
+        self.launcher_dialogs = 0
 
     def command(self, *args: str, timeout: int = 40, check: bool = True,
                 binary: bool = False) -> subprocess.CompletedProcess:
@@ -151,6 +152,15 @@ class UiSmoke:
         while time.monotonic() < end:
             tree = self.hierarchy()
             last = self.visible_text(tree)
+            # A busy, newly booted Pixel Launcher can put a system modal over the app.
+            # Never dismiss an error from CloneBox, the probe, or any unrelated process.
+            if "Pixel Launcher isn't responding" in last and self.launcher_dialogs < 2:
+                dismiss = self.find(["Close app"], tree, exact=True)
+                if dismiss is not None:
+                    self.launcher_dialogs += 1
+                    print("Closing unresponsive emulator launcher", flush=True)
+                    self.tap_node(dismiss)
+                    continue
             error = self.find(["操作未完成"], tree, exact=True)
             if error is not None:
                 raise RuntimeError(f"Application reported failure: {last}")
@@ -177,6 +187,12 @@ class UiSmoke:
         self.shell("input", "keyevent", *(["KEYCODE_DEL"] * count))
         self.shell("input", "text", text)
 
+    def hide_keyboard(self):
+        state = self.shell("dumpsys", "input_method")
+        if "mInputShown=true" in state or "mIsInputViewShown=true" in state:
+            self.shell("input", "keyevent", "KEYCODE_BACK")
+            time.sleep(.5)
+
     def relaunch_home(self):
         self.shell("am", "force-stop", APP)
         self.shell("am", "start", "-W", "-n", f"{APP}/.MainActivity", timeout=45)
@@ -192,7 +208,7 @@ class UiSmoke:
         # Re-read after keyboard resizing so the second field has current bounds.
         fields = [n for n in self.hierarchy().iter("node") if n.get("class") == "android.widget.EditText"]
         self.replace_text(fields[1], LONGITUDE)
-        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.hide_keyboard()
         self.capture(stage + "-input")
         self.tap(["确定"], exact=True)
         self.wait_for(["手动输入"], exact=True)
@@ -279,7 +295,13 @@ class UiSmoke:
         self.capture("03-map-overview")
         self.manual_coordinates("04-map-coordinate")
         self.check("map_manual_entry", True, "Typed WGS84 latitude/longitude through the displayed dialog")
-        self.verify_map_gps()
+        gps_error = None
+        try:
+            self.verify_map_gps()
+        except Exception as error:
+            gps_error = error
+            self.capture("04-gps-failure")
+            print(f"GPS verification failed: {error}", flush=True)
 
         self.relaunch_home()
         self.tap(["添加分身"], exact=True)
@@ -290,7 +312,7 @@ class UiSmoke:
         self.tap(["允许读取应用列表"], exact=True)
         search = self.wait_for(["搜索应用名称或包名"])
         self.replace_text(search, PROBE)
-        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.hide_keyboard()
         self.wait_for(["选择 分身验收探针，com.clonebox.probe"], exact=True)
         self.capture("06-picker-after-consent")
         self.tap(["选择 分身验收探针，com.clonebox.probe"], exact=True)
@@ -299,7 +321,7 @@ class UiSmoke:
         if len(fields) != 1:
             raise RuntimeError("Expected one clone-name field in the create dialog.")
         self.replace_text(fields[0], TEST_NAME)
-        self.shell("input", "keyevent", "KEYCODE_BACK")
+        self.hide_keyboard()
         self.capture("07-create-dialog")
         self.tap(["创建"], exact=True)
         self.wait_for(["手动输入", TEST_NAME], timeout=90)
@@ -318,6 +340,8 @@ class UiSmoke:
                    and abs(float(record.get("longitude", 999)) - float(LONGITUDE)) < 0.000001,
                    "Created the probe clone through the UI; saved coordinates survive process restart")
         self.observe_probe()
+        if gps_error:
+            raise gps_error
 
     def finish(self, error: Exception | None):
         self.report["uiResult"] = "failed" if error else "passed"

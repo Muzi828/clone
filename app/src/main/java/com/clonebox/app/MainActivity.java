@@ -188,16 +188,24 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             job("安装应用到独立空间", () -> {
                 CloneRecord c = engine.create(app, label);
-                try { store.add(c); }
-                catch (Exception failure) {
+                Coordinates at = null;
+                try {
+                    if (selected != null) {
+                        at = new Coordinates(selected.getDoubleExtra("lat",Double.NaN),selected.getDoubleExtra("lon",Double.NaN));
+                        c.latitude=at.latitude; c.longitude=at.longitude;
+                        String address=selected.getStringExtra("address"); c.address=address==null?"":address;
+                    }
+                    store.add(c);
+                } catch (Exception failure) {
                     try { engine.delete(c); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                     throw failure;
                 }
+                if (at != null) installPoint(c,at);
                 return c;
-            }, c -> {
-                home();
-                if (selected != null) applyPoint(c.userId,selected);
-                else map(c);
+            }, (host,c) -> {
+                host.home();
+                if (c.latitude==null) host.map(c);
+                else Toast.makeText(host,"已创建分身并应用位置",Toast.LENGTH_LONG).show();
             });
         })); dialog.show();
     }
@@ -256,13 +264,16 @@ public final class MainActivity extends Activity {
         }
         button(page, "返回", () -> details(c));
     }
+    private void installPoint(CloneRecord saved, Coordinates point) {
+        try { engine.location(saved,point); }
+        catch (Exception e) { throw new IllegalStateException("位置已保存，引擎未能应用。下次启动将重试。"+e.getMessage(),e); }
+    }
     private void applyPoint(int id, Intent data) {
         job("应用分身位置", () -> {
             Coordinates point=new Coordinates(data.getDoubleExtra("lat",Double.NaN),data.getDoubleExtra("lon",Double.NaN));
             String label=data.getStringExtra("address");
             CloneRecord saved=store.location(id,point,label==null?"":label);
-            try { engine.location(saved,point); }
-            catch (Exception e) { throw new IllegalStateException("位置已保存，引擎未能应用。下次启动将重试。"+e.getMessage(),e); }
+            installPoint(saved,point);
             return saved;
         },saved->{
             home(); Toast.makeText(this,"已为「"+saved.name+"」设置位置，点图标启动",Toast.LENGTH_LONG).show();
@@ -362,7 +373,17 @@ public final class MainActivity extends Activity {
     }
     private interface Work<T> { T run() throws Exception; }
     private interface Done<T> { void accept(T value); }
+    private interface ScreenDone<T> { void accept(MainActivity screen,T value); }
     private <T> void job(String title, Work<T> work, Done<T> done) {
+        job(title, work, (screen, value) -> {
+            if (screen == this) done.accept(value);
+            else {
+                screen.home();
+                Toast.makeText(screen,title + "已完成",Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+    private <T> void job(String title, Work<T> work, ScreenDone<T> done) {
         if (!WORKING.compareAndSet(false, true)) {
             Toast.makeText(this, "上一项操作仍在执行，请稍候", Toast.LENGTH_SHORT).show(); return;
         }
@@ -377,14 +398,9 @@ public final class MainActivity extends Activity {
                 MainActivity current = active.get();
                 if (current == null || current.isDestroyed() || current.isFinishing()) return;
                 current.reload();
-                if (current != this) {
-                    current.home();
-                    if (failure != null) current.error(failure);
-                    else Toast.makeText(current, title + "已完成", Toast.LENGTH_SHORT).show();
-                } else if (failure != null) {
-                    // Show the newly persisted desired state even if the engine step failed.
-                    home(); error(failure);
-                } else done.accept(value);
+                if (failure != null) {
+                    current.home(); current.error(failure);
+                } else done.accept(current, value);
             });
         });
     }

@@ -101,10 +101,13 @@ jobs:
           qemu = subprocess.check_output(adb + ['shell', 'getprop', 'ro.kernel.qemu'], text=True).strip()
           if qemu != '1':
               raise SystemExit('Refusing non-emulator device')
+          subprocess.run(adb + ['shell', 'wm', 'size', '720x1600'], check=True)
+          subprocess.run(adb + ['shell', 'wm', 'density', '280'], check=True)
           subprocess.run(adb + ['shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], check=True)
           subprocess.run(adb + ['shell', 'input', 'keyevent', 'KEYCODE_MENU'], check=True)
           for name in ('window_animation_scale', 'transition_animation_scale', 'animator_duration_scale'):
               subprocess.run(adb + ['shell', 'settings', 'put', 'global', name, '0'], check=True)
+          time.sleep(12)
           PY
 
       - name: Exercise actual APK UI and capture evidence

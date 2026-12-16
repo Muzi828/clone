@@ -36,10 +36,19 @@ public final class LocationActivity extends Activity {
         if(id>=0 && chosen==null) { toast("分身不存在，请返回首页刷新"); finish(); return; }
         if(records.size()==1) chosen=records.get(0);
         u=new Ui(this); places=new Places(this);
-        LinearLayout body=u.stack(true); body.setBackgroundColor(Color.WHITE);
-        header(body);
-        buildMap(body);
-        footer(body);
+        android.content.res.Configuration config=getResources().getConfiguration();
+        boolean wide=config.screenWidthDp>config.screenHeightDp && config.screenWidthDp>=650 && config.screenHeightDp<500;
+        LinearLayout body=u.stack(!wide); body.setBackgroundColor(Color.WHITE);
+        if (wide) {
+            LinearLayout controls=u.stack(true);
+            header(controls); footer(controls);
+            ScrollView scroll=new ScrollView(this); scroll.addView(controls); scroll.setFillViewport(true);
+            body.addView(scroll,u.dp(320),MATCH_PARENT);
+            LinearLayout viewport=u.stack(true); body.addView(viewport,u.weight());
+            buildMap(viewport);
+        } else {
+            header(body); buildMap(body); footer(body);
+        }
         setContentView(body);
         if(state!=null){
             edited=state.getBoolean("edited");

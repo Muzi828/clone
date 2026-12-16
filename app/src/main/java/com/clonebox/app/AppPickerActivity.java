@@ -31,6 +31,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -138,11 +139,17 @@ public final class AppPickerActivity extends Activity {
         toolbar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(52))); back.setOnClickListener(view -> finish());
         toolbar.addView(text("选择应用", 20, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
         TextView refresh = link("刷新", this::refresh); refresh.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE); toolbar.addView(refresh);
-        root.addView(toolbar); gap(root, 14);
-        root.addView(text("给常用应用一个新空间", 25, INK, true)); gap(root, 7);
-        root.addView(text("选择手机中已安装的应用，创建独立分身", 13, MUTED, false)); gap(root, 22);
-        body = column(); root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(root);
-        if (!enabled) { showAccessCard(); return; }
+        root.addView(toolbar);
+        body = column();
+        setContentView(root);
+        if (!enabled) {
+            ScrollView scroll = new ScrollView(this); scroll.addView(body);
+            root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+            gap(body, 14); body.addView(text("给常用应用一个新空间", 25, INK, true)); gap(body, 7);
+            body.addView(text("选择手机中已安装的应用，创建独立分身", 13, MUTED, false)); gap(body, 22);
+            showAccessCard(); return;
+        }
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout searchBox = new LinearLayout(this); searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp(14), 0, dp(8), 0); searchBox.setBackground(background(CARD, 15));
         searchBox.addView(new SearchGlyph(), new LinearLayout.LayoutParams(dp(23), dp(23)));
@@ -167,6 +174,13 @@ public final class AppPickerActivity extends Activity {
         statePanel = column(); statePanel.setPadding(dp(20), dp(28), dp(20), dp(24)); statePanel.setBackground(background(CARD, 20));
         resultArea.addView(statePanel, new FrameLayout.LayoutParams(-1, -2));
         TextView help = link("找不到应用？检查系统设置", this::openSettings); body.addView(help);
+        root.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB) -> {
+            boolean compact = b-t < dp(385);
+            help.setVisibility(compact ? View.GONE : View.VISIBLE);
+            systemApps.setVisibility(compact ? View.GONE : View.VISIBLE);
+            count.setVisibility(compact ? View.GONE : View.VISIBLE);
+            toolbar.setVisibility(compact && search.hasFocus() ? View.GONE : View.VISIBLE);
+        });
         if (installed.isEmpty()) showState("准备读取应用", "只显示本机可见、带启动入口的应用。", false, false);
         else filter();
     }
