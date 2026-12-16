@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Verify a real, same-certificate in-app update on a fresh API 34 emulator.
+"""Verify signed release startup or a real in-app update on an API 34/37 emulator.
 
-adb installs only the temporary code-2 baseline. The newer APK is downloaded by
-CloneBox and installed through Android's normal permission and confirmation UI.
+In update mode, adb installs only the temporary code-2 baseline. CloneBox then
+downloads the newer APK and uses Android's permission and confirmation UI. In
+launch-only mode, adb installs the original source release and no update is done.
 Release FLAG_SECURE remains enabled. UI XML and PackageManager state are the
 authoritative evidence; a protected guest screenshot may legitimately be blank.
 """
@@ -72,12 +73,16 @@ def published_target(expected_tag: str = "") -> dict:
 class UpdateSmoke(_ui.UiSmoke):
     def __init__(self, args):
         super().__init__(args)
-        self.report = {"scope": "Same-certificate release in-app update on Android 14 emulator",
+        self.report = {"scope": f"Same-certificate release in-app update on API {args.api_level} emulator",
+                       "requestedApi": args.api_level,
+                       "launchOnly": args.launch_only,
                        "serial": self.serial, "checks": [], "screenshots": [], "timeline": [],
                        "productionProtection": "FLAG_SECURE is preserved; XML and package state are authoritative"}
         self.last_progress = None
         self.install_confirmed = False
         self.source_permission_visits = 0
+        if args.launch_only:
+            self.report["scope"] = f"Original signed release cold startup on API {args.api_level} emulator"
 
     def event(self, name: str, **details):
         self.report["timeline"].append({"time": datetime.now(timezone.utc).isoformat(),
@@ -208,11 +213,13 @@ class UpdateSmoke(_ui.UiSmoke):
 
     def run(self):
         self.verify_emulator()
-        self.check("api34", self.report["device"]["api"] == 34, "Only the isolated Android 14 emulator is supported")
+        self.check("requested_api", self.report["device"]["api"] == self.args.api_level,
+                   f"Verified the requested API {self.args.api_level} on an isolated emulator")
         if self.shell("pm", "path", APP, check=False).startswith("package:"):
             raise RuntimeError("Use a fresh emulator; refusing to replace an existing application baseline")
-        expected = published_target(self.args.expected_tag)
-        self.report["publishedTarget"] = expected
+        expected = None if self.args.launch_only else published_target(self.args.expected_tag)
+        if expected is not None:
+            self.report["publishedTarget"] = expected
         self.save_report()
         baseline = Path(self.args.baseline_apk).resolve()
         if not baseline.is_file():
@@ -221,6 +228,9 @@ class UpdateSmoke(_ui.UiSmoke):
         self.command("install", str(baseline), timeout=90)
         before = self.package_state("baseline")
         self.report["baseline"] = before
+        if self.args.launch_only:
+            self.run_launch_only(before)
+            return
         self.check("signed_release_baseline", before["versionCode"] == 2
                    and before["versionName"] == "0.1.0-preview.2" and not before["debuggable"],
                    "Installed the temporary release-signed, non-debuggable code-2 baseline")
@@ -254,6 +264,40 @@ class UpdateSmoke(_ui.UiSmoke):
         self.capture("09-already-current")
         self.check("already_latest", True, "Reopened updater reports 已是最新版本")
 
+    def assert_live_process(self, stage: str, expected_pid: str | None = None):
+        pid = self.shell("pidof", APP, check=False).strip()
+        crashes = self.command("logcat", "-b", "crash", "-d", "-v", "threadtime", check=False)
+        crash_text = crashes.stdout + crashes.stderr
+        (self.output / f"{stage}-crash-log.txt").write_text(crash_text, encoding="utf-8")
+        self.check(stage + "_process_alive", bool(re.fullmatch(r"\d+", pid))
+                   and (expected_pid is None or pid == expected_pid),
+                   f"Main process remains alive with PID {pid or 'missing'}")
+        self.check(stage + "_no_crash", APP not in crash_text,
+                   "Android crash buffer has no CloneBox Java or native crash")
+        return pid
+
+    def run_launch_only(self, installed: dict):
+        build_path = self.output / "baseline-build.json"
+        build = json.loads(build_path.read_text(encoding="utf-8"))
+        self.report["testedBuild"] = build
+        self.check("signed_source_release", installed["versionCode"] == build["versionCode"]
+                   and installed["versionName"] == build["versionName"] and not installed["debuggable"],
+                   f"Installed unmodified source version {installed['versionName']} / code {installed['versionCode']}")
+        for attempt in (1, 2):
+            stage = f"launch-{attempt}"
+            self.relaunch_home()
+            self.capture(stage + "-home")
+            pid = self.assert_live_process(stage + "-home")
+            self.check(stage + "_home", True, "Cold start reached the real CloneBox home screen")
+            self.update_page()
+            version_label = self.wait_for(["当前版本"], timeout=60)
+            self.check(stage + "_version_page", installed["versionName"] in version_label.get("text", ""),
+                       "My page opened the updater and displayed the installed release version")
+            self.capture(stage + "-update")
+            time.sleep(3)
+            self.assert_live_process(stage + "-update", expected_pid=pid)
+            self.event("cold_launch_verified", attempt=attempt, pid=pid)
+
     def finish(self, error):
         self.report["result"] = "failed" if error else "passed"
         if error:
@@ -267,6 +311,7 @@ class UpdateSmoke(_ui.UiSmoke):
                     self.report["evidenceError"] = str(capture_error)
             for filename, args in {
                 "logcat.txt": ("logcat", "-d", "-v", "threadtime"),
+                "crash-log.txt": ("logcat", "-b", "crash", "-d", "-v", "threadtime"),
                 "activity-state.txt": ("shell", "dumpsys", "activity", "activities"),
                 "window-state.txt": ("shell", "dumpsys", "window", "windows"),
             }.items():
@@ -278,7 +323,7 @@ class UpdateSmoke(_ui.UiSmoke):
         self.save_report()
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                summary.write(f"### Real in-app update\n\nResult: **{self.report['result']}**.\n\n")
+                summary.write(f"### {self.report['scope']}\n\nResult: **{self.report['result']}**.\n\n")
                 for check in self.report["checks"]:
                     summary.write(f"- {'PASS' if check['passed'] else 'FAIL'}: {check['name']}\n")
                 summary.write("\nEvidence contains no APK or signing key. Release screenshot protection remains enabled.\n")
@@ -287,6 +332,9 @@ class UpdateSmoke(_ui.UiSmoke):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--api-level", type=int, choices=(34, 37), default=34)
+    parser.add_argument("--launch-only", action="store_true",
+                        help="Test original signed release startup twice without downloading or installing an update")
     parser.add_argument("--adb", default=shutil.which("adb") or "adb")
     parser.add_argument("--baseline-apk", required=True)
     parser.add_argument("--expected-tag", default="", help="Optional exact public release tag; default is highest published code >= 3")

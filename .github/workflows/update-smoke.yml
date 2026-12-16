@@ -3,6 +3,19 @@ name: Android real in-app update smoke
 on:
   workflow_dispatch:
     inputs:
+      api_level:
+        description: Android API to verify (34 = Android 14; 37 = Android 17)
+        type: choice
+        required: true
+        default: '34'
+        options:
+          - '34'
+          - '37'
+      launch_only:
+        description: Test the source version's signed release twice before publishing; do not download an update
+        type: boolean
+        required: true
+        default: false
       expected_tag:
         description: Optional exact published target tag (blank selects highest published versionCode at least 3)
         type: string
@@ -13,16 +26,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: update-smoke-${{ github.ref }}
+  group: update-smoke-${{ github.ref }}-api${{ inputs.api_level }}
   cancel-in-progress: false
 
 jobs:
   update:
-    name: Android 14 signed in-app upgrade and reopen
+    name: API ${{ inputs.api_level }} signed in-app upgrade and reopen
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
       ANDROID_SERIAL: emulator-5554
+      TEST_API: ${{ inputs.api_level }}
+      LAUNCH_ONLY: ${{ inputs.launch_only && 'true' || 'false' }}
+      SYSTEM_IMAGE: system-images;android-${{ inputs.api_level == '37' && '37.0' || '34' }};google_apis;x86_64
     steps:
       - name: Check out source without persistent Git credentials
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -37,7 +53,7 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Install build packages and API 34 test image
+      - name: Install build packages and selected test image
         shell: bash
         run: |
           set -euo pipefail
@@ -46,13 +62,13 @@ jobs:
           "$sdkmanager" --sdk_root="$ANDROID_HOME" \
             'platform-tools' 'emulator' 'platforms;android-30' 'platforms;android-35' \
             'build-tools;35.0.0' 'ndk;21.4.7075529' \
-            'system-images;android-34;google_apis;x86_64'
+            "$SYSTEM_IMAGE"
           test -x "$ANDROID_HOME/platform-tools/adb"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           chmod +x gradlew
           mkdir -p build/update-smoke
 
-      - name: Build temporary code 2 with release signing then erase signing material
+      - name: Build signed test release then erase signing material
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.CLONEBOX_KEYSTORE_BASE64 }}
@@ -75,13 +91,14 @@ jobs:
           key.chmod(0o600)
           # Temporary runner-only version override: newest updater source, old
           # versionCode. No production source commit or release is changed.
-          path = Path('app/build.gradle')
-          text = path.read_text(encoding='utf-8')
-          text, codes = re.subn(r'(?m)^(\s*versionCode\s+)\d+\s*$', r'\g<1>2', text)
-          text, names = re.subn(r"(?m)^(\s*versionName\s+)'[^']+'\s*$", r"\g<1>'0.1.0-preview.2'", text)
-          if codes != 1 or names != 1:
-              raise SystemExit('Expected exactly one versionCode and one versionName declaration')
-          path.write_text(text, encoding='utf-8')
+          if os.environ['LAUNCH_ONLY'] != 'true':
+              path = Path('app/build.gradle')
+              text = path.read_text(encoding='utf-8')
+              text, codes = re.subn(r'(?m)^(\s*versionCode\s+)\d+\s*$', r'\g<1>2', text)
+              text, names = re.subn(r"(?m)^(\s*versionName\s+)'[^']+'\s*$", r"\g<1>'0.1.0-preview.2'", text)
+              if codes != 1 or names != 1:
+                  raise SystemExit('Expected exactly one versionCode and one versionName declaration')
+              path.write_text(text, encoding='utf-8')
           PY
           ./gradlew --no-daemon --console=plain :app:assembleRelease
           keytool -exportcert -alias "$CLONEBOX_KEY_ALIAS" \
@@ -92,7 +109,8 @@ jobs:
           from pathlib import Path
           apk = Path('app/build/outputs/apk/release/app-release.apk')
           metadata = json.loads(Path('app/build/outputs/apk/release/output-metadata.json').read_text())['elements'][0]
-          if metadata['versionCode'] != 2 or metadata['versionName'] != '0.1.0-preview.2':
+          launch_only = os.environ['LAUNCH_ONLY'] == 'true'
+          if not launch_only and (metadata['versionCode'] != 2 or metadata['versionName'] != '0.1.0-preview.2'):
               raise SystemExit('Baseline version override did not take effect')
           expected = hashlib.sha256((Path(os.environ['RUNNER_TEMP']) / 'clonebox-update-cert.der').read_bytes()).hexdigest()
           verifier = Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0/apksigner'
@@ -102,10 +120,11 @@ jobs:
           if actual != [expected]:
               raise SystemExit('Temporary baseline does not have the configured release certificate')
           shutil.copy2(apk, Path(os.environ['RUNNER_TEMP']) / 'clonebox-update-baseline.apk')
-          public = {'versionCode': 2, 'versionName': '0.1.0-preview.2', 'certificateSha256': expected,
-                    'commit': os.environ['GITHUB_SHA'], 'purpose': 'Temporary in-app update baseline; never published'}
+          public = {'versionCode': metadata['versionCode'], 'versionName': metadata['versionName'],
+                    'certificateSha256': expected, 'commit': os.environ['GITHUB_SHA'],
+                    'purpose': 'Original source release launch test' if launch_only else 'Temporary in-app update baseline; never published'}
           Path('build/update-smoke/baseline-build.json').write_text(json.dumps(public, indent=2) + '\n', encoding='utf-8')
-          print('Verified temporary code-2 APK using the configured release certificate')
+          print('Verified test APK using the configured release certificate')
           PY
           ./gradlew --stop > /dev/null
 
@@ -118,7 +137,7 @@ jobs:
           test ! -e "$RUNNER_TEMP/clonebox-update-smoke.jks"
           test ! -e "$RUNNER_TEMP/clonebox-update-cert.der"
 
-      - name: Start fresh API 34 emulator after key removal
+      - name: Start fresh selected emulator after key removal
         shell: bash
         run: |
           set -euo pipefail
@@ -137,7 +156,7 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -accel-check
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --force --name clonebox-update --device pixel_6 \
-            --package 'system-images;android-34;google_apis;x86_64'
+            --package "$SYSTEM_IMAGE"
           nohup "$ANDROID_HOME/emulator/emulator" -avd clonebox-update -port 5554 \
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
             -camera-back none -camera-front none -memory 2048 -cores 2 -no-metrics \
@@ -163,8 +182,9 @@ jobs:
               time.sleep(3)
           else:
               raise SystemExit('Android emulator did not finish booting within 360 seconds')
-          qemu = subprocess.check_output(adb + ['shell', 'getprop', 'ro.kernel.qemu'], text=True).strip()
-          if qemu != '1':
+          qemu = [subprocess.check_output(adb + ['shell', 'getprop', name], text=True).strip()
+                  for name in ('ro.kernel.qemu', 'ro.boot.qemu')]
+          if '1' not in qemu:
               raise SystemExit('Refusing non-emulator device')
           subprocess.run(adb + ['shell', 'wm', 'size', '720x1600'], check=True)
           subprocess.run(adb + ['shell', 'wm', 'density', '280'], check=True)
@@ -182,8 +202,10 @@ jobs:
         run: |
           set -euo pipefail
           args=()
+          if [[ "$LAUNCH_ONLY" == 'true' ]]; then args+=(--launch-only); fi
           if [[ -n "$EXPECTED_TAG" ]]; then args+=(--expected-tag "$EXPECTED_TAG"); fi
           python3 scripts/update-smoke.py --serial emulator-5554 \
+            --api-level "$TEST_API" \
             --baseline-apk "$RUNNER_TEMP/clonebox-update-baseline.apk" \
             --output build/update-smoke "${args[@]}"
 
@@ -200,7 +222,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: update-smoke-api34-${{ github.run_id }}
+          name: update-smoke-api${{ inputs.api_level }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             build/update-smoke/**/*.png
             build/update-smoke/**/*.xml
