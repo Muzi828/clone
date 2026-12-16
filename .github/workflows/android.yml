@@ -223,7 +223,9 @@ jobs:
           notes = f'''CloneBox {info['versionName']} 兼容性测试版
 
           下载 `CloneBox-preview.apk` 安装主应用；`CloneBox-probe.apk` 用于隔离与定位验收。
-          后续版本使用同一签名，versionCode 增加后可覆盖安装更新。
+          此版本可覆盖安装旧测试版。首页点「添加分身」，允许读取应用列表后选择应用。
+          「位置保护」可搜索地址、拖动选点、手动输入或点「我的位置」获取一次手机定位。确认目标后点「应用到此分身」。
+          地图及地址搜索依赖网络。分身共享宿主系统权限，手动选点可拒绝定位授权。
 
           构建提交：{info['commit']}
           APK SHA-256 校验值见 `SHA256SUMS.txt`；签名证书指纹见 `signing-cert-sha256.txt`。

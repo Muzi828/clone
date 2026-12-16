@@ -85,11 +85,6 @@ public final class LocationActivity extends Activity {
             if(point!=null && Math.abs(point.latitude-map.latitude())<1e-8 && Math.abs(point.longitude-map.longitude())<1e-8) return;
             select(new Coordinates(map.latitude(),map.longitude()),"",0);
         });
-        TextView status=u.label("",12,MUTED,false); status.setBackground(u.bg(0xf9ffffff,12)); u.pad(status,10,5);
-        FrameLayout.LayoutParams info=new FrameLayout.LayoutParams(WRAP_CONTENT,WRAP_CONTENT,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-        info.setMargins(u.dp(12),u.dp(10),u.dp(12),0);
-        area.addView(status,info);
-        map.setStatusListener(text->{ status.setText(text); status.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE); });
         LinearLayout zoom=u.stack(true); zoom.setElevation(u.dp(3)); zoom.setBackground(u.bg(Color.WHITE,14));
         for(int delta:new int[]{1,-1}){
             TextView key=u.label(delta==1?"＋":"−",22,INK,false);

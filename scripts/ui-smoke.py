@@ -198,6 +198,31 @@ class UiSmoke:
         self.wait_for(["手动输入"], exact=True)
         self.capture(stage + "-map")
 
+    def verify_map_gps(self):
+        # The serial and qemu properties were checked before any device interaction.
+        if not self.verified_emulator:
+            raise RuntimeError("Only the test emulator may receive synthetic location samples")
+        self.tap(["我的位置"], exact=True)
+        self.tap(["继续"], exact=True)
+        allow = self.wait_for(["permission_allow_one_time_button", "Only this time"], timeout=20)
+        self.capture("04-gps-consent")
+        self.command("emu", "geo", "fix", "114.0579", "22.5431", "10", "8")
+        self.tap_node(allow)
+        for _ in range(3):
+            self.command("emu", "geo", "fix", "114.0579", "22.5431", "10", "8")
+            time.sleep(1)
+        tree = self.capture("04-gps-location")
+        text = self.visible_text(tree)
+        pairs = re.findall(r"(\d+\.\d+),\s+(\d+\.\d+)", text)
+        matched = any(abs(float(lat)-22.5431) < 0.0001 and abs(float(lon)-114.0579) < 0.0001
+                      for lat, lon in pairs)
+        self.check("foreground_gps", matched,
+                   "Only-this-time permission and a synthetic Shenzhen GPS fix update the selected point")
+        # The previous Shanghai draft must neither be silently applied nor become the GPS reading.
+        self.check("gps_draft_is_not_persisted",
+                   self.command("shell", "run-as", APP, "cat", "files/clones.json", check=False).returncode != 0,
+                   "A map draft alone does not create clone records")
+
     def persisted_clone(self):
         raw = self.shell("run-as", APP, "cat", "files/clones.json")
         records = json.loads(raw)
@@ -213,7 +238,7 @@ class UiSmoke:
             self.wait_for(["重新读取验收数据", "空间标识（两个分身应不同，重开后不变）"], timeout=45)
             tree = self.capture("10-probe-runtime")
             text = self.visible_text(tree)
-            coordinates_match = "31.2304" in text and "121.4737" in text
+            coordinates_match = ("31.2304" in text and "121.4737" in text and "mock=true" in text)
             self.report["probeRuntime"] = {
                 "status": "passed" if coordinates_match else "failed",
                 "coordinatesObserved": coordinates_match,
@@ -254,6 +279,7 @@ class UiSmoke:
         self.capture("03-map-overview")
         self.manual_coordinates("04-map-coordinate")
         self.check("map_manual_entry", True, "Typed WGS84 latitude/longitude through the displayed dialog")
+        self.verify_map_gps()
 
         self.relaunch_home()
         self.tap(["添加分身"], exact=True)

@@ -115,7 +115,9 @@ public final class MainActivity extends Activity {
         startActivityForResult(new Intent(this, AppPickerActivity.class), PICK);
     }
     void map(CloneRecord c) {
-        if (loadFailed || WORKING.get()) return;
+        if (loadFailed || WORKING.get()) {
+            Toast.makeText(this,"请先检查设备诊断或等待当前操作结束",Toast.LENGTH_LONG).show(); return;
+        }
         startActivityForResult(new Intent(this, LocationActivity.class).putExtra("user",c==null?-1:c.userId), MAP);
     }
     void launch(CloneRecord c) {
@@ -331,7 +333,10 @@ public final class MainActivity extends Activity {
         }, count -> { Toast.makeText(this, "已复制 " + count + " 张图片", Toast.LENGTH_LONG).show(); details(target); });
     }
     private String report() {
-        StringBuilder s = new StringBuilder("CloneBox 0.1.0-preview.2\n");
+        StringBuilder s = new StringBuilder("CloneBox ");
+        try { s.append(getPackageManager().getPackageInfo(getPackageName(),0).versionName); }
+        catch (PackageManager.NameNotFoundException ignored) { }
+        s.append('\n');
         s.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append("\nAndroid ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         s.append("\nROM: ").append(Build.DISPLAY).append("\nABI: ").append(Arrays.toString(Build.SUPPORTED_ABIS));
         s.append("\n引擎: ").append(CloneApplication.engineError==null ? "初始化未报告异常；功能仍需实测" : CloneApplication.engineError);

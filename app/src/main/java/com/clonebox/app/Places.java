@@ -114,7 +114,12 @@ final class Places implements AutoCloseable {
                     String part=props.optString(key,"").trim();
                     if (!part.isEmpty()) parts.add(part);
                 }
-                if (!parts.isEmpty()) hits.add(new Result(new Coordinates(pos.getDouble(1),pos.getDouble(0)),String.join(" · ",parts)));
+                if (!parts.isEmpty()) {
+                    String name=String.join(" · ",parts);
+                    if (query.matches(".*[\u4e00-\u9fff].*") && !name.matches(".*[\u4e00-\u9fff].*"))
+                        name=query+" · "+name;
+                    hits.add(new Result(new Coordinates(pos.getDouble(1),pos.getDouble(0)),name));
+                }
             }
         } finally { conn.disconnect(); }
     }

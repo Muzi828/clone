@@ -53,6 +53,8 @@ jobs:
             'platform-tools' 'emulator' 'platforms;android-30' 'platforms;android-35' \
             'build-tools;35.0.0' 'ndk;21.4.7075529' \
             "system-images;android-$TEST_API;google_apis;x86_64"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           chmod +x gradlew
           ./gradlew --no-daemon --console=plain :app:assembleDebug :probe:assembleDebug
 
@@ -65,6 +67,8 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/clonebox-ui-avd"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_AVD_HOME" build/ui-smoke
+          adb version
+          adb start-server
           test -e /dev/kvm
           # This is an ephemeral GitHub runner, not the developer's Windows machine.
           sudo chmod a+rw /dev/kvm
@@ -77,6 +81,11 @@ jobs:
             -camera-back none -camera-front none -memory 2048 -cores 2 -no-metrics \
             > build/ui-smoke/emulator.log 2>&1 &
           echo "$!" > build/ui-smoke/emulator.pid
+          sleep 5
+          if ! kill -0 "$(cat build/ui-smoke/emulator.pid)" 2>/dev/null; then
+            tail -n 60 build/ui-smoke/emulator.log
+            exit 1
+          fi
           python3 - <<'PY'
           import subprocess, time
           adb = ['adb', '-s', 'emulator-5554']

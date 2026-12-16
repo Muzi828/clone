@@ -176,7 +176,7 @@ public final class AppPickerActivity extends Activity {
         TextView emblem = text("应用", 16, INK, true); emblem.setGravity(Gravity.CENTER); emblem.setBackground(background(YELLOW, 17));
         card.addView(emblem, new LinearLayout.LayoutParams(dp(64), dp(64))); gap(card, 22);
         card.addView(text("先允许读取应用列表", 21, INK, true)); gap(card, 11);
-        card.addView(text("用于展示手机中可创建分身的应用。列表仅在本机读取，你可以随时在权限中心关闭。", 14, MUTED, false)); gap(card, 23);
+        card.addView(text("用于展示手机中可创建分身的应用。列表仅在本机读取，你可以随时在「权限设置」关闭。", 14, MUTED, false)); gap(card, 23);
         card.addView(primary("允许读取应用列表", () -> {
             AppAccess.setEnabled(this, true); buildScreen(true); refresh();
         }), new LinearLayout.LayoutParams(-1, dp(54))); gap(card, 12);
