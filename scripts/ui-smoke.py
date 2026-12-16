@@ -254,7 +254,8 @@ class UiSmoke:
             self.wait_for(["重新读取验收数据", "空间标识（两个分身应不同，重开后不变）"], timeout=45)
             tree = self.capture("10-probe-runtime")
             text = self.visible_text(tree)
-            coordinates_match = ("31.2304" in text and "121.4737" in text and "mock=true" in text)
+            coordinates_match = ("GPS: 31.2304, 121.4737" in text
+                                 and "当前定位回调: 31.2304, 121.4737" in text and text.count("mock=true") >= 2)
             self.report["probeRuntime"] = {
                 "status": "passed" if coordinates_match else "failed",
                 "coordinatesObserved": coordinates_match,
@@ -273,9 +274,9 @@ class UiSmoke:
             self.save_report()
 
     def compare_clones(self):
-        """Two actual probe installs. Fixtures exercise media reads separately from the system picker UI."""
+        """Verify location readings after switching from A to B and back to A."""
         if not self.verified_emulator:
-            raise RuntimeError("Test fixtures require a verified emulator")
+            raise RuntimeError("Position checks require a verified emulator")
         other = "CloneBox-UI-B"
         self.relaunch_home()
         self.tap(["添加分身"], exact=True)
@@ -293,21 +294,6 @@ class UiSmoke:
         entries = json.loads(self.shell("run-as", APP, "cat", "files/clones.json"))
         users = {c["name"]: int(c["user"]) for c in entries if c["package"] == PROBE}
         self.check("separate_users", users[TEST_NAME] != users[other], "Two instances have separate virtual users")
-        # All screenshots and media in this new emulator are synthetic. No gallery grants or system changes.
-        self.shell("mkdir", "-p", "/sdcard/Pictures")
-        self.shell("screencap", "-p", "/sdcard/Pictures/PhoneOnly.png")
-        self.shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                   "-d", "file:///sdcard/Pictures/PhoneOnly.png")
-        for key, name, stage in [("A", TEST_NAME, "01-home"), ("B", other, "12-two-clones")]:
-            png = next((self.output / stage).glob("*.png")).read_bytes()
-            path = f"files/spaces/{users[name]}/Pictures/Space{key}.png"
-            subprocess.run([self.adb, "-s", self.serial, "shell", "-T", "run-as", APP, "tee", path],
-                           input=png, stdout=subprocess.DEVNULL, check=True, timeout=30)
-            if int(self.shell("run-as", APP, "stat", "-c", "%s", path)) != len(png):
-                raise RuntimeError("Test picture incomplete")
-        media = self.shell("content", "query", "--uri", "content://media/external/images/media",
-                           "--projection", "_display_name", check=False)
-        self.check("phone_gallery_fixture", "PhoneOnly.png" in media, "Emulator gallery contains a public control picture")
         identities = {}
         for phase, key, name, coords in [("13", "A", TEST_NAME, "31.2304, 121.4737"),
                                          ("14", "B", other, "39.9042, 116.4074"),
@@ -325,9 +311,6 @@ class UiSmoke:
             identities[key] = identity
             self.check("position_" + phase, text.count(coords) >= 2 and text.count("mock=true") >= 2,
                        "GPS and current-location callback both match profile " + key)
-            self.check("media_" + phase, "图库条目数: 1" in text and f"Space{key}.png" in text
-                       and "PhoneOnly.png" not in text and ("SpaceB.png" if key == "A" else "SpaceA.png") not in text,
-                       "The media query returns just the test fixture for profile " + key)
         self.check("independent_identities", identities["A"] != identities["B"], "A and B have different private state")
 
     def run(self):

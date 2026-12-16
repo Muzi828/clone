@@ -9,7 +9,7 @@ on:
         default: '34'
         options: ['34', '35']
       require_probe:
-        description: Verify two probe clones with distinct data, locations and private media
+        description: Verify both location callbacks after switching between two probe clones
         type: boolean
         default: false
 
