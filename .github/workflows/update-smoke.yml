@@ -157,7 +157,13 @@ jobs:
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
             --force --name clonebox-update --device pixel_6 \
             --package "$SYSTEM_IMAGE"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd clonebox-update -port 5554 \
+          # A fresh API 37 image can exhaust its default data partition on first boot.
+          config="$ANDROID_AVD_HOME/clonebox-update.avd/config.ini"
+          test -f "$config"
+          sed -i '/^disk.dataPartition.size[[:space:]]*=/d' "$config"
+          echo 'disk.dataPartition.size=6G' >> "$config"
+          df -h "$ANDROID_AVD_HOME"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd clonebox-update -partition-size 6144 -port 5554 \
             -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
             -camera-back none -camera-front none -memory 2048 -cores 2 -no-metrics \
             > build/update-smoke/emulator.log 2>&1 &
@@ -194,6 +200,7 @@ jobs:
               subprocess.run(adb + ['shell', 'settings', 'put', 'global', name, '0'], check=True)
           time.sleep(12)
           PY
+          adb -s emulator-5554 shell df -h /data
 
       - name: Verify app download, Android installation and reopening
         shell: bash
