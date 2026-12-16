@@ -2,27 +2,32 @@ package com.clonebox.app;
 
 import android.app.Application;
 import android.content.Context;
-import com.lody.virtual.client.core.VirtualCore;
-import com.lody.virtual.client.stub.VASettings;
 
+/** The launcher, settings, map and updater must work independently of the container. */
 public final class CloneApplication extends Application {
-    public static volatile String engineError;
+    static volatile String engineError;
+    static volatile boolean engineReady;
+    private boolean host;
+
     @Override protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
-        try {
-            // Xposed is not needed for app cloning or virtual location.
-            base.getFileStreamPath(".disable_xposed").createNewFile();
-            VASettings.ENABLE_IO_REDIRECT = true;
-            VASettings.ENABLE_SELECTED_PHOTOS = true;
-            VASettings.ENABLE_INNER_SHORTCUT = false;
-            VirtualCore.get().startup(base);
-        } catch (Throwable error) { engineError = android.util.Log.getStackTraceString(error); }
+        String name=Application.getProcessName();
+        host=name==null || name.equals(base.getApplicationInfo().processName) || name.equals(base.getPackageName());
+        if (host) return;
+        // Android creates the server's content provider before Application.onCreate().
+        try { EngineBootstrap.attachChild(base); }
+        catch(Throwable error) { engineError=android.util.Log.getStackTraceString(error); }
     }
     @Override public void onCreate() {
         super.onCreate();
-        if (engineError == null) {
-            try { VirtualCore.get().initialize(new VirtualCore.VirtualInitializer() {}); }
-            catch (Throwable error) { engineError = android.util.Log.getStackTraceString(error); }
+        if (host) {
+            try { StartupDiagnostics.begin(this); }
+            catch (RuntimeException ignored) { /* Diagnostics must never prevent startup. */ }
+            return;
+        }
+        if(engineError==null) {
+            try { EngineBootstrap.initializeChild(); }
+            catch(Throwable error) { engineError=android.util.Log.getStackTraceString(error); }
         }
     }
 }

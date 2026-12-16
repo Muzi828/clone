@@ -180,6 +180,32 @@ public final class VirtualCore {
     }
 
 
+    /** CloneBox host only. The manager needs provider addresses and public package
+     * metadata for IPC. It does not run a guest, load native code or patch Android. */
+    public synchronized void prepareHost(Context app) throws PackageManager.NameNotFoundException {
+        if (isStartUp) return;
+        Context host=app.getApplicationContext();
+        String process=android.app.Application.getProcessName();
+        if (!host.getApplicationInfo().processName.equals(process))
+            throw new IllegalStateException("Expected the launcher process");
+        PackageManager pm=host.getPackageManager();
+        PackageInfo info=pm.getPackageInfo(host.getPackageName(),PackageManager.GET_PROVIDERS);
+        this.context=host;
+        this.unHookPackageManager=pm;
+        this.hostPkgInfo=info;
+        this.hostPkgName=host.getPackageName();
+        this.processName=process;
+        this.mainProcessName=process;
+        this.processType=ProcessType.Main;
+        VASettings.STUB_CP_AUTHORITY=hostPkgName+"."+VASettings.STUB_DEF_AUTHORITY;
+        ServiceManagerNative.SERVICE_CP_AUTH=hostPkgName+"."+ServiceManagerNative.SERVICE_DEF_AUTH;
+        isStartUp=true;
+        if (initLock!=null) {
+            initLock.open();
+            initLock=null;
+        }
+    }
+
     public void startup(Context context) throws Throwable {
         if (!isStartUp) {
             if (Looper.myLooper() != Looper.getMainLooper()) {

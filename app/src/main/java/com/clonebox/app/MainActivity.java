@@ -31,26 +31,75 @@ public final class MainActivity extends Activity {
     private ProgressDialog progress;
     private String lastError = "无"; private int importingUser = -1;
     private HomeView dashboard;
-    private boolean showingAccess;
+    private boolean showingAccess, recoveryVisible;
+    private synchronized CloneEngine engine() {
+        if (engine==null) engine=new CloneEngine(getApplicationContext());
+        return engine;
+    }
     private Intent draft;
     private static final int PICK = 83, MAP = 84;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         active = new WeakReference<>(this);
-        Ui.privateWindow(this);
-        store = new CloneStore(this); engine = new CloneEngine(this);
-        if (state != null) importingUser = state.getInt("importingUser", -1);
-        try { records = store.read(); }
-        catch (Exception e) { lastError = "分身记录读取失败：" + e; loadFailed = true; }
+        StartupDiagnostics.phase("main_activity_create");
+        store=new CloneStore(this);
+        try {
+            Ui.privateWindow(this);
+            if (state!=null) {
+                importingUser=state.getInt("importingUser",-1);
+                draft=state.getParcelable("mapDraft",Intent.class);
+            }
+            if(StartupDiagnostics.shouldRecover(this)) recovery(null);
+            else openHome();
+        } catch(RuntimeException | LinkageError problem) { recovery(problem); }
+    }
+    private void openHome() {
+        recoveryVisible=false;
+        StartupDiagnostics.phase("home_create");
+        reload();
         home();
-        if (state != null) draft = state.getParcelable("mapDraft", Intent.class);
+        dashboard.postOnAnimation(()->{
+            if(dashboard!=null && !isFinishing() && !isDestroyed()) {
+                StartupDiagnostics.phase("home_ready");
+                StartupDiagnostics.healthy(this);
+            }
+        });
+    }
+    private void recovery(Throwable problem) {
+        recoveryVisible=true; dashboard=null; showingAccess=false;
+        StartupDiagnostics.phase("recovery");
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout simple=column(); simple.setPadding(dp(24),dp(48),dp(24),dp(32)); scroll.addView(simple);
+        text(simple,"分身空间",24,INK);
+        gap(simple,16);
+        text(simple,"上次未能正常打开。分身记录保留在手机上，可尝试重新进入首页或检查更新。",16,INK);
+        gap(simple,16);
+        Button retry=new Button(this); retry.setText("重新打开首页");
+        retry.setOnClickListener(v->{
+            try { openHome(); }
+            catch(RuntimeException | LinkageError again){ recovery(again); }
+        });
+        simple.addView(retry,-1,-2);
+        Button update=new Button(this); update.setText("检查更新");
+        update.setOnClickListener(v->startActivity(new Intent(this,UpdateActivity.class)));
+        simple.addView(update,-1,-2);
+        gap(simple,20);
+        String info=StartupDiagnostics.summary(this);
+        if(problem!=null) {
+            StackTraceElement[] stack=problem.getStackTrace();
+            info=problem.getClass().getSimpleName()+" "+(stack.length==0?"":stack[0].toString())+"\n"+info;
+        }
+        text(simple,info,13,MUTED).setTextIsSelectable(true);
+        setContentView(scroll);
+        scroll.postOnAnimation(()->StartupDiagnostics.healthy(this));
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out); out.putInt("importingUser", importingUser); out.putParcelable("mapDraft", draft);
     }
     @Override protected void onResume() { super.onResume(); active = new WeakReference<>(this); if (showingAccess) permissions(); }
     @Override public void onBackPressed() {
+        if (recoveryVisible) { finish(); return; }
         if (dashboard == null) home();
         else if (!dashboard.closeSearch()) super.onBackPressed();
     }
@@ -64,7 +113,7 @@ public final class MainActivity extends Activity {
         catch (Exception e) { lastError = "分身记录读取失败：" + e; loadFailed = true; }
     }
     private void recoverSpaces() {
-        job("检查并恢复空间记录", () -> store.recover(engine.recoverable()), count -> {
+        job("检查并恢复空间记录", () -> store.recover(engine().recoverable()), count -> {
             if (count > 0) Toast.makeText(this, "已恢复 " + count + " 个未列出的空间，请核对配置", Toast.LENGTH_LONG).show();
             home();
         });
@@ -122,7 +171,7 @@ public final class MainActivity extends Activity {
     }
     void launch(CloneRecord c) {
         if (c.latitude==null) { map(c); return; }
-        job("请求启动分身", () -> engine.launch(store.require(c.userId)), result -> {
+        job("请求启动分身", () -> engine().launch(store.require(c.userId)), result -> {
             if (result < 0) error(new IllegalStateException("系统未接受启动，返回码 " + result));
         });
     }
@@ -187,7 +236,7 @@ public final class MainActivity extends Activity {
             if (label.isEmpty() || label.length() > 60) { edit.setError("请输入 1～60 个字符"); return; }
             dialog.dismiss();
             job("安装应用到独立空间", () -> {
-                CloneRecord c = engine.create(app, label);
+                CloneRecord c = engine().create(app, label);
                 Coordinates at = null;
                 try {
                     if (selected != null) {
@@ -197,7 +246,7 @@ public final class MainActivity extends Activity {
                     }
                     store.add(c);
                 } catch (Exception failure) {
-                    try { engine.delete(c); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+                    try { engine().delete(c); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                     throw failure;
                 }
                 if (at != null) installPoint(c,at);
@@ -227,12 +276,12 @@ public final class MainActivity extends Activity {
         });
         button(media, "管理已导入图片", () -> photos(c));
         button(page, "启动分身", () -> launch(c));
-        button(page, "停止分身", () -> job("停止分身", () -> { engine.stop(c); return true; }, x -> details(c)));
+        button(page, "停止分身", () -> job("停止分身", () -> { engine().stop(c); return true; }, x -> details(c)));
         button(page, "重命名", () -> rename(c));
         button(page, "删除这个分身", () -> new AlertDialog.Builder(this).setTitle("删除「" + c.name + "」？")
                 .setMessage("此空间的登录数据和导入图片会被删除，无法恢复。手机中的原应用不受影响。")
                 .setNegativeButton("取消", null).setPositiveButton("删除", (d, w) -> job("删除独立空间", () -> {
-                    engine.delete(store.require(c.userId)); store.remove(c.userId); return true;
+                    engine().delete(store.require(c.userId)); store.remove(c.userId); return true;
                 }, x -> home())).show());
         button(page, "返回我的分身", this::home);
     }
@@ -247,7 +296,7 @@ public final class MainActivity extends Activity {
         })); d.show();
     }
     private File[] photoFiles(CloneRecord c) {
-        File[] f = engine.photos(c).listFiles(file -> file.isFile() && !file.getName().startsWith("."));
+        File[] f = engine().photos(c).listFiles(file -> file.isFile() && !file.getName().startsWith("."));
         if (f == null) return new File[0]; Arrays.sort(f); return f;
     }
     private void photos(CloneRecord c) {
@@ -259,13 +308,13 @@ public final class MainActivity extends Activity {
             image.setImageBitmap(BitmapFactory.decodeFile(f.toString(), opts)); image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
             item.addView(image, new LinearLayout.LayoutParams(-1, dp(180)));
             button(item, "移除授权图片", () -> new AlertDialog.Builder(this).setMessage("移除此图片？分身内部已另存或上传的副本无法同时撤回。")
-                    .setNegativeButton("取消", null).setPositiveButton("移除", (d,w) -> job("移除图片", () -> { engine.stop(c);
+                    .setNegativeButton("取消", null).setPositiveButton("移除", (d,w) -> job("移除图片", () -> { engine().stop(c);
                         if (!f.delete()) throw new IOException("无法移除图片"); return true; }, x -> photos(c))).show());
         }
         button(page, "返回", () -> details(c));
     }
     private void installPoint(CloneRecord saved, Coordinates point) {
-        try { engine.location(saved,point); }
+        try { engine().location(saved,point); }
         catch (Exception e) { throw new IllegalStateException("位置已保存，引擎未能应用。下次启动将重试。"+e.getMessage(),e); }
     }
     private void applyPoint(int id, Intent data) {
@@ -317,11 +366,11 @@ public final class MainActivity extends Activity {
         if (data.getClipData() != null) for (int i=0;i<data.getClipData().getItemCount();i++) uris.add(data.getClipData().getItemAt(i).getUri());
         else if (data.getData() != null) uris.add(data.getData());
         job("复制指定图片", () -> {
-            engine.ready(); engine.stop(target); engine.configureStorage(target);
+            engine().ready(); engine().stop(target); engine().configureStorage(target);
             List<File> imported = new ArrayList<>();
             try {
                 for (Uri uri : uris) {
-                    File temp = new File(engine.photos(target), ".import-" + UUID.randomUUID());
+                    File temp = new File(engine().photos(target), ".import-" + UUID.randomUUID());
                     try {
                         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(temp)) {
                             if (in == null) throw new IOException("无法读取图片");
@@ -335,7 +384,7 @@ public final class MainActivity extends Activity {
                         else if ("image/png".equals(options.outMimeType)) ext=".png";
                         else if ("image/webp".equals(options.outMimeType)) ext=".webp";
                         else throw new IOException("当前支持 JPG、PNG、WebP 图片");
-                        File dest = new File(engine.photos(target), UUID.randomUUID()+ext);
+                        File dest = new File(engine().photos(target), UUID.randomUUID()+ext);
                         if (!temp.renameTo(dest)) throw new IOException("无法保存图片"); imported.add(dest);
                     } finally { if (temp.exists()) temp.delete(); }
                 }
@@ -350,7 +399,9 @@ public final class MainActivity extends Activity {
         s.append('\n');
         s.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append("\nAndroid ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         s.append("\nROM: ").append(Build.DISPLAY).append("\nABI: ").append(Arrays.toString(Build.SUPPORTED_ABIS));
-        s.append("\n引擎: ").append(CloneApplication.engineError==null ? "初始化未报告异常；功能仍需实测" : CloneApplication.engineError);
+        s.append("\n启动诊断  ").append(StartupDiagnostics.summary(this));
+        s.append("\n分身引擎  ").append(CloneApplication.engineError!=null?CloneApplication.engineError:
+                CloneApplication.engineReady?"已按需初始化":"使用分身时启动");
         s.append("\n分身数量: ").append(records.size()).append("\n最近错误: ").append(lastError);
         s.append("\n定位、登录、相册隔离、后台通知：尚无此设备的验收结果\n");
         for (CloneRecord c : records) {

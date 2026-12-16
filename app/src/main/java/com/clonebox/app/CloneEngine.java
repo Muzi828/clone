@@ -21,8 +21,7 @@ final class CloneEngine {
     private final Context context;
     CloneEngine(Context context) { this.context = context.getApplicationContext(); }
     void ready() {
-        if (CloneApplication.engineError != null || !VirtualCore.get().isStartup())
-            throw new IllegalStateException("引擎未启动，请打开诊断页查看错误。" + (CloneApplication.engineError == null ? "" : CloneApplication.engineError));
+        EngineBootstrap.prepareHost(context);
         VirtualCore.get().waitForEngine();
     }
     CloneRecord create(ApplicationInfo app, String name) throws Exception {
@@ -125,7 +124,7 @@ final class CloneEngine {
         if (intent == null) throw new IllegalStateException("没有可启动的入口，请检查应用兼容性。");
         return VActivityManager.get().startActivity(intent, c.userId);
     }
-    void stop(CloneRecord c) { VActivityManager.get().killAppByPkg(c.packageName, c.userId); }
+    void stop(CloneRecord c) { ready(); VActivityManager.get().killAppByPkg(c.packageName, c.userId); }
     void delete(CloneRecord c) throws Exception {
         ready(); stop(c);
         if (VirtualCore.get().isAppInstalledAsUser(c.userId, c.packageName)

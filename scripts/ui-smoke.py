@@ -71,8 +71,8 @@ class UiSmoke:
         if qemu != "1" and qemu_boot != "1":
             raise RuntimeError("Refusing device actions: selected device is not an Android emulator.")
         api = int(self.shell("getprop", "ro.build.version.sdk"))
-        if api not in (34, 35):
-            raise RuntimeError(f"Expected Android 14/15 test emulator, got API {api}.")
+        if api not in (34, 35, 37):
+            raise RuntimeError(f"Expected Android 14/15/17 test emulator, got API {api}.")
         self.verified_emulator = True
         self.report["device"] = {
             "api": api, "model": self.shell("getprop", "ro.product.model"),

@@ -224,7 +224,7 @@ jobs:
               raise SystemExit('Artifact commit does not match tag build')
           notes = f'''CloneBox {info['versionName']} 兼容性测试版
 
-          「我的」新增检查更新、下载进度和安装确认，升级前核验文件完整性、包名、版本和签名。
+          修复 preview.3 首次打开时窗口尚未就绪造成的闪退。首页和更新页独立启动，使用分身时再连接分身服务。
           下载 CloneBox-preview.apk 覆盖安装。装好后，后续版本可直接从「我的 → 检查更新」获取。
           位置保护仍可手动选点或主动获取一次手机定位。地图、搜索及检查更新需要联网。
 
