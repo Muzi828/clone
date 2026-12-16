@@ -74,11 +74,8 @@ public final class AppPickerActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         setResult(RESULT_CANCELED);
-        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0)
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        Ui.privateWindow(this);
         getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (state != null) {
             query = state.getString("query", ""); includeUpdated = state.getBoolean("include_updated");

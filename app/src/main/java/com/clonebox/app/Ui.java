@@ -18,6 +18,10 @@ final class Ui {
         if ((a.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0)
             a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         a.getWindow().setNavigationBarColor(0xffffffff);
+        int appearance=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        WindowInsetsController bars=a.getWindow().getInsetsController();
+        if (bars!=null) bars.setSystemBarsAppearance(appearance,appearance);
     }
     int dp(int n) { return Math.round(n * context.getResources().getDisplayMetrics().density); }
     LinearLayout stack(boolean vertical) {
