@@ -1,0 +1,16 @@
+// Only applied with: gradle -I tests/map-suggestions/init.gradle :app:assembleDebug
+beforeProject { p ->
+    if (p.path != ':app') return
+    p.plugins.withId('com.android.application') {
+        def fixture = p.rootProject.file('tests/map-suggestions')
+        p.layout.buildDirectory.set(p.file('build/mapdemo'))
+        p.androidComponents.finalizeDsl { cfg ->
+            cfg.defaultConfig.applicationId = 'com.clonebox.mapdemo'
+            cfg.sourceSets.main.manifest.srcFile(new File(fixture, 'AndroidManifest.xml'))
+            cfg.sourceSets.debug.java.srcDir(new File(fixture, 'src'))
+        }
+        p.androidComponents.beforeVariants(p.androidComponents.selector().withBuildType('release')) {
+            it.enable = false
+        }
+    }
+}

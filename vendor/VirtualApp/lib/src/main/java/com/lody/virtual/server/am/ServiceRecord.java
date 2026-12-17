@@ -19,6 +19,7 @@ public class ServiceRecord extends Binder {
 	public long lastActivityTime;
 	public ServiceInfo serviceInfo;
 	public int startId;
+	public boolean privateBinding;
 	public ProcessRecord process;
 	public int foregroundId;
 	public Notification foregroundNoti;
@@ -72,6 +73,8 @@ public class ServiceRecord extends Binder {
 	}
 
 	public static class IntentBindRecord {
+		final java.util.Map<IBinder, com.lody.virtual.client.IVClient> localClients =
+				new java.util.concurrent.ConcurrentHashMap<>();
 		public  final List<IServiceConnection> connections = Collections.synchronizedList(new ArrayList<IServiceConnection>());
 		public IBinder binder;
 		Intent intent;
@@ -98,6 +101,7 @@ public class ServiceRecord extends Binder {
 		}
 
 		public void removeConnection(IServiceConnection connection) {
+			localClients.remove(connection.asBinder());
 			synchronized (connections) {
 				Iterator<IServiceConnection> iterator = connections.iterator();
 				while (iterator.hasNext()) {

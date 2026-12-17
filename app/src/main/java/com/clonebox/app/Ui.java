@@ -10,7 +10,8 @@ import android.widget.*;
 import static android.view.ViewGroup.LayoutParams.*;
 
 final class Ui {
-    static final int INK = 0xff151a24, MUTED = 0xff647188, BLUE = 0xff316dcf, YELLOW = 0xffffe76c;
+    static final int INK = 0xff151a24, MUTED = 0xff647188;
+    static final int BLUE = 0xff4263eb, BLUE_TINT = 0xffeef3ff, BLUE_INK = 0xff344fc4;
     final Activity context;
     Ui(Activity a) { context = a; }
 

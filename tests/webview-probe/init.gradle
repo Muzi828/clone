@@ -1,0 +1,16 @@
+// gradle -I tests/webview-probe/init.gradle :probe:assembleDebug
+beforeProject { p ->
+    if (p.path != ':probe') return
+    p.plugins.withId('com.android.application') {
+        def fixture = p.rootProject.file('tests/webview-probe')
+        p.layout.buildDirectory.set(p.file('build/webview-probe'))
+        p.androidComponents.finalizeDsl { cfg ->
+            cfg.defaultConfig.applicationId = 'com.clonebox.webprobe'
+            cfg.sourceSets.main.manifest.srcFile(new File(fixture, 'AndroidManifest.xml'))
+            cfg.sourceSets.main.java.setSrcDirs([new File(fixture, 'src')])
+        }
+        p.androidComponents.beforeVariants(p.androidComponents.selector().withBuildType('release')) {
+            it.enable = false
+        }
+    }
+}

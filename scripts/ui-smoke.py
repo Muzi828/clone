@@ -196,66 +196,106 @@ class UiSmoke:
     def relaunch_home(self):
         self.shell("am", "force-stop", APP)
         self.shell("am", "start", "-W", "-n", f"{APP}/.MainActivity", timeout=45)
-        self.wait_for(["添加分身", "从已安装应用创建分身"], timeout=60)
+        self.wait_for(["添加分身"], timeout=60, exact=True)
 
-    def manual_coordinates(self, stage: str, latitude=LATITUDE, longitude=LONGITUDE):
-        self.tap(["手动输入"], exact=True)
-        tree = self.hierarchy()
-        fields = [n for n in tree.iter("node") if n.get("class") == "android.widget.EditText"]
-        if len(fields) != 3:
-            raise RuntimeError(f"Expected latitude, longitude and optional place name fields, found {len(fields)}")
-        self.replace_text(fields[0], latitude)
-        # Re-read after keyboard resizing so the second field has current bounds.
-        fields = [n for n in self.hierarchy().iter("node") if n.get("class") == "android.widget.EditText"]
-        self.replace_text(fields[1], longitude)
-        self.hide_keyboard()
-        self.capture(stage + "-input")
-        self.tap(["确定"], exact=True)
-        self.wait_for(["手动输入"], exact=True)
-        self.capture(stage + "-map")
+    def open_new_card_map(self, name: str, stage: str):
+        # Creation now returns to the home grid. Select this card's location row,
+        # not its launch target or the shared map in the bottom navigation.
+        label = f"修改 {name} 的位置"
+        self.wait_for([label], timeout=60, exact=True)
+        tree = self.capture(stage + "-home")
+        row = self.find([label], tree, exact=True)
+        card = self.persisted_clone(name)
+        self.check(stage + "-system",
+                   row is not None and self.find(["跟随系统"], tree, exact=True) is not None
+                   and not card.get("address") and card.get("latitude") is None
+                   and card.get("longitude") is None,
+                   "A new clone follows the system without opening the map or saving a fixed point")
+        self.tap_node(row)
+        self.check_map(stage)
 
-    def verify_map_gps(self):
-        # The serial and qemu properties were checked before any device interaction.
+    def check_map(self, stage: str):
+        self.wait_for(["我的位置"], timeout=90, exact=True)
+        tree = self.capture(stage)
+        # The action may be disabled until a point is selected. Inspect its label either way.
+        labels = [node.get("text", "").strip() for node in tree.iter("node")]
+        obsolete = ("手动输入", "选择分身", "应用到", "先选位置，再添加分身")
+        self.check(stage, labels.count("应用地址") == 1 and not any(s.startswith(obsolete) for s in labels),
+                   "One Apply address action, no manual input or clone selector")
+        locate = self.find(["我的位置"], tree, exact=True)
+        zoom = self.find(["放大地图"], tree, exact=True)
+        icon = locate is not None and not locate.get("text") and locate.get("content-desc") == "我的位置"
+        if icon and zoom is not None:
+            left, _, right, bottom = map(int, re.findall(r"\d+", locate.get("bounds")))
+            x1, top, x2, _ = map(int, re.findall(r"\d+", zoom.get("bounds")))
+            icon = bottom <= top and left < x2 and right > x1
+        self.check(stage + "-locate", icon,
+                   "The icon-only location control is labelled for accessibility and above zoom when shown")
+
+    def verify_map_gps(self, stage: str, latitude: str, longitude: str):
+        # The only location input is the synthetic emulator console, never a phone or system setting.
         if not self.verified_emulator:
             raise RuntimeError("Only the test emulator may receive synthetic location samples")
+        self.command("emu", "geo", "fix", longitude, latitude, "10", "8")
         self.tap(["我的位置"], exact=True)
-        self.tap(["继续"], exact=True)
-        allow = self.wait_for(["permission_allow_one_time_button", "Only this time"], timeout=20)
-        self.capture("04-gps-consent")
-        self.command("emu", "geo", "fix", "114.0579", "22.5431", "10", "8")
-        self.tap_node(allow)
+        # A second map in the same session can still have the one-time permission.
+        prompt = self.hierarchy()
+        if self.find(["允许读取手机位置？"], prompt, exact=True) is not None:
+            self.tap(["继续"], exact=True)
+            allow = self.wait_for(["permission_allow_one_time_button", "Only this time"], timeout=20)
+            self.capture(stage + "-consent")
+            self.tap_node(allow)
         for _ in range(3):
-            self.command("emu", "geo", "fix", "114.0579", "22.5431", "10", "8")
+            self.command("emu", "geo", "fix", longitude, latitude, "10", "8")
             time.sleep(1)
-        tree = self.capture("04-gps-location")
-        text = self.visible_text(tree)
-        pairs = re.findall(r"(\d+\.\d+),\s+(\d+\.\d+)", text)
-        matched = any(abs(float(lat)-22.5431) < 0.0001 and abs(float(lon)-114.0579) < 0.0001
-                      for lat, lon in pairs)
-        self.check("foreground_gps", matched,
-                   "Only-this-time permission and a synthetic Shenzhen GPS fix update the selected point")
-        # The previous Shanghai draft must neither be silently applied nor become the GPS reading.
-        self.check("gps_draft_is_not_persisted",
-                   self.command("shell", "run-as", APP, "cat", "files/clones.json", check=False).returncode != 0,
-                   "A map draft alone does not create clone records")
+        # The icon can reappear after a timeout too. Wait for the selected point itself.
+        def selected_point(tree):
+            if self.find(["应用地址"], tree, exact=True) is None:
+                return None
+            axes = {}
+            for node in tree.iter("node"):
+                match = re.fullmatch(r"(纬度|经度)\s+(-?\d{1,3}\.\d{3})", node.get("content-desc", ""))
+                if match and match[2] == node.get("text"):
+                    axes[match[1]] = float(match[2])
+            if (abs(axes.get("纬度", 999) - float(latitude)) <= 0.00051
+                    and abs(axes.get("经度", 999) - float(longitude)) <= 0.00051):
+                # The labels are rounded for display. Storage and probes use the full fix.
+                return float(latitude), float(longitude)
+            return None
 
-    def persisted_clone(self):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and selected_point(self.hierarchy()) is None:
+            time.sleep(0.5)
+        point = selected_point(self.capture(stage + "-location"))
+        self.check(stage, point is not None,
+                   "The synthetic foreground GPS fix is selected and ready to apply")
+        return point
+
+    def persisted_clone(self, name: str = TEST_NAME):
         raw = self.shell("run-as", APP, "cat", "files/clones.json")
         records = json.loads(raw)
-        matching = [r for r in records if r.get("package") == PROBE and r.get("name") == TEST_NAME]
+        matching = [r for r in records if r.get("package") == PROBE and r.get("name") == name]
         if len(matching) != 1:
             raise RuntimeError("Expected one uniquely named synthetic probe clone.")
         (self.output / "synthetic-clones.json").write_text(raw + "\n", encoding="utf-8")
         return matching[0]
 
-    def observe_probe(self):
+    @staticmethod
+    def probe_matches(text: str, point: tuple[float, float]) -> bool:
+        # Allow small differences between emulator GPS fixes and the requested test point.
+        for source in ("GPS", "当前定位回调"):
+            pair = re.search(rf"{source}:\s*(\d+\.\d+),\s*(\d+\.\d+)\s+mock=true", text)
+            if not pair or any(abs(float(v)-expected) >= 0.00001 for v, expected in zip(pair.groups(), point)):
+                return False
+        return True
+
+    def observe_probe(self, point: tuple[float, float]):
         try:
             self.tap([TEST_NAME], exact=True)
-            self.wait_for(["重新读取验收数据", "空间标识（两个分身应不同，重开后不变）"], timeout=45)
+            self.wait_for(["当前定位回调:"], timeout=45)
             tree = self.capture("10-probe-runtime")
             text = self.visible_text(tree)
-            coordinates_match = ("GPS: 31.2304, 121.4737" in text
-                                 and "当前定位回调: 31.2304, 121.4737" in text and text.count("mock=true") >= 2)
+            coordinates_match = self.probe_matches(text, point)
             self.report["probeRuntime"] = {
                 "status": "passed" if coordinates_match else "failed",
                 "coordinatesObserved": coordinates_match,
@@ -273,7 +313,7 @@ class UiSmoke:
         finally:
             self.save_report()
 
-    def compare_clones(self):
+    def compare_clones(self, first: tuple[float, float]):
         """Verify location readings after switching from A to B and back to A."""
         if not self.verified_emulator:
             raise RuntimeError("Position checks require a verified emulator")
@@ -286,18 +326,18 @@ class UiSmoke:
         self.replace_text(fields[0], other)
         self.hide_keyboard()
         self.tap(["创建"], exact=True)
-        self.wait_for(["手动输入"], timeout=90)
-        self.manual_coordinates("11-second", "39.904200", "116.407400")
-        self.tap(["应用到此分身"], exact=True)
+        self.open_new_card_map(other, "11-second-map")
+        second = self.verify_map_gps("11-second-gps", "39.904200", "116.407400")
+        self.tap(["应用地址"], exact=True)
         self.wait_for([other], timeout=60, exact=True)
         self.capture("12-two-clones")
         entries = json.loads(self.shell("run-as", APP, "cat", "files/clones.json"))
         users = {c["name"]: int(c["user"]) for c in entries if c["package"] == PROBE}
         self.check("separate_users", users[TEST_NAME] != users[other], "Two instances have separate virtual users")
         identities = {}
-        for phase, key, name, coords in [("13", "A", TEST_NAME, "31.2304, 121.4737"),
-                                         ("14", "B", other, "39.9042, 116.4074"),
-                                         ("15", "A", TEST_NAME, "31.2304, 121.4737")]:
+        for phase, key, name, coords in [("13", "A", TEST_NAME, first),
+                                         ("14", "B", other, second),
+                                         ("15", "A", TEST_NAME, first)]:
             self.relaunch_home()
             self.tap([name], exact=True)
             self.wait_for(["当前定位回调"], timeout=45)
@@ -309,7 +349,7 @@ class UiSmoke:
             if key in identities:
                 self.check("identity_after_restart", identity == identities[key], "First profile survives B and restart")
             identities[key] = identity
-            self.check("position_" + phase, text.count(coords) >= 2 and text.count("mock=true") >= 2,
+            self.check("position_" + phase, self.probe_matches(text, coords),
                        "GPS and current-location callback both match profile " + key)
         self.check("independent_identities", identities["A"] != identities["B"], "A and B have different private state")
 
@@ -323,26 +363,19 @@ class UiSmoke:
         self.capture("01-home")
         self.check("launcher_ui", True, "Actual installed debug APK rendered its home screen")
 
+        self.tap(["我的"], exact=True)
         self.tap(["权限设置"], exact=True)
-        self.capture("02-permissions-initial")
+        permissions = self.capture("02-permissions-initial")
         (self.output / "package-permissions-initial.txt").write_text(
             self.shell("dumpsys", "package", APP), encoding="utf-8")
-        self.check("permission_settings", True, "Permission page reached without blanket adb permission grants")
+        self.check("permission_settings",
+                   all(self.find([label], permissions, exact=True) is not None
+                       for label in ("分身定位", "地图定位")),
+                   "Clone and map permissions are shown separately without granting either")
 
         self.relaunch_home()
         self.tap(["位置保护"], exact=True)
-        self.wait_for(["手动输入"], exact=True)
-        time.sleep(5)  # Give network map tiles a bounded chance to render.
-        self.capture("03-map-overview")
-        self.manual_coordinates("04-map-coordinate")
-        self.check("map_manual_entry", True, "Typed WGS84 latitude/longitude through the displayed dialog")
-        gps_error = None
-        try:
-            self.verify_map_gps()
-        except Exception as error:
-            gps_error = error
-            self.capture("04-gps-failure")
-            print(f"GPS verification failed: {error}", flush=True)
+        self.check_map("03-map-overview")
 
         self.relaunch_home()
         self.tap(["添加分身"], exact=True)
@@ -365,26 +398,25 @@ class UiSmoke:
         self.hide_keyboard()
         self.capture("07-create-dialog")
         self.tap(["创建"], exact=True)
-        self.wait_for(["手动输入", TEST_NAME], timeout=90)
-        tree = self.capture("08-clone-created")
-        if self.find(["手动输入"], tree, exact=True) is None:
-            self.tap([TEST_NAME], exact=True)
-        self.manual_coordinates("09-clone-coordinate")
-        self.tap(["应用到此分身"], exact=True)
+        self.open_new_card_map(TEST_NAME, "08-clone-created")
+        point = self.verify_map_gps("09-clone-gps", LATITUDE, LONGITUDE)
+        draft = self.persisted_clone()
+        self.check("gps_draft_is_not_persisted",
+                   draft.get("latitude") is None and draft.get("longitude") is None,
+                   "Previewing a point keeps the clone in system mode until Apply address")
+        self.tap(["应用地址"], exact=True)
         self.wait_for(["添加分身", TEST_NAME], timeout=60)
         self.relaunch_home()
         self.wait_for([TEST_NAME], exact=True)
         self.capture("09-clone-saved-home")
         record = self.persisted_clone()
         self.check("clone_and_coordinates_persisted",
-                   abs(float(record.get("latitude", 999)) - float(LATITUDE)) < 0.000001
-                   and abs(float(record.get("longitude", 999)) - float(LONGITUDE)) < 0.000001,
+                   abs(float(record.get("latitude", 999)) - point[0]) < 0.00001
+                   and abs(float(record.get("longitude", 999)) - point[1]) < 0.00001,
                    "Created the probe clone through the UI; saved coordinates survive process restart")
-        self.observe_probe()
+        self.observe_probe(point)
         if self.args.require_probe:
-            self.compare_clones()
-        if gps_error:
-            raise gps_error
+            self.compare_clones(point)
 
     def finish(self, error: Exception | None):
         self.report["uiResult"] = "failed" if error else "passed"

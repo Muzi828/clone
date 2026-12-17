@@ -29,7 +29,6 @@ namespace FunctionDef {
     typedef jint (*Function_cameraNativeSetupFunc_T4)(JNIEnv *, jobject, jobject, jint, jstring,
                                                       jboolean);
 
-    typedef jint (*Function_getCallingUid)(JNIEnv *, jclass);
 
     typedef jint (*Function_audioRecordNativeCheckPermission)(JNIEnv *, jobject, jstring);
 }
@@ -44,7 +43,6 @@ static struct {
     bool translation_layer;  // true when running on binary translation (e.g. Berberis on x86_64 emulator)
     char *host_packageName;
     jint api_level;
-    jmethodID method_onGetCallingUid;
     jmethodID method_onOpenDexFileNative;
 
     void *art_work_around_app_jni_bugs;
@@ -53,11 +51,6 @@ static struct {
 
     void *(*GetStringFromCstr)(const char *);
 
-    int (*native_getCallingUid)(int);
-
-    int (*IPCThreadState_self)(void);
-
-    Function_getCallingUid jni_orig_getCallingUid;
     Function_DalvikBridgeFunc orig_cameraNativeSetup_dvm;
 
     int cameraMethodType;
@@ -77,38 +70,6 @@ static struct {
     Function_audioRecordNativeCheckPermission orig_audioRecordNativeCheckPermission;
 
 } patchEnv;
-
-
-/**
- * Hook for Binder.getCallingUid().
- * On Android 14+, this method is @CriticalNative: ART does NOT pass JNIEnv* or jclass.
- * The env/clazz parameters may be garbage — never dereference them.
- * Always use Environment::ensureCurrentThreadIsAttached() for a real JNIEnv*.
- * When forwarding to the original, passing garbage env/clazz is safe because
- * the original also just calls IPCThreadState::self()->getCallingUid().
- */
-static jint getCallingUid_hook(JNIEnv *env, jclass clazz) {
-    jint uid;
-    if (patchEnv.is_art) {
-        if (patchEnv.jni_orig_getCallingUid != NULL) {
-            // Forward params as-is; original ignores env/clazz on @CriticalNative
-            uid = patchEnv.jni_orig_getCallingUid(env, clazz);
-        } else if (patchEnv.IPCThreadState_self != NULL && patchEnv.native_getCallingUid != NULL) {
-            // Fallback: call IPCThreadState directly (same as what Binder.getCallingUid does internally)
-            uid = patchEnv.native_getCallingUid(patchEnv.IPCThreadState_self());
-        } else {
-            uid = getuid();
-        }
-    } else {
-        uid = patchEnv.native_getCallingUid(patchEnv.IPCThreadState_self());
-    }
-    if (nativeEngineClass.get() != NULL && patchEnv.method_onGetCallingUid != NULL) {
-        JNIEnv *real_env = Environment::ensureCurrentThreadIsAttached();
-        uid = real_env->CallStaticIntMethod(
-                nativeEngineClass.get(), patchEnv.method_onGetCallingUid, uid);
-    }
-    return uid;
-}
 
 
 static jobject new_native_openDexNativeFunc(JNIEnv *env, jclass jclazz, jstring javaSourceName,
@@ -389,59 +350,6 @@ void measureNativeOffset(bool isArt) {
 }
 
 
-inline void replaceGetCallingUid(jboolean isArt) {
-    auto binderClass = findClassLocal("android/os/Binder");
-    if (isArt) {
-        JNIEnv *env = Environment::current();
-        jmethodID methodId = binderClass->getStaticMethod<jint(void)>("getCallingUid").getId();
-
-        // On API 30+, jmethodID may not be the real ArtMethod address;
-        // use Executable.artMethod field via reflection instead.
-        size_t mtd_getCallingUid;
-        if (patchEnv.api_level >= 30) {
-            jobject reflectedMethod = env->ToReflectedMethod(binderClass.get(), methodId, JNI_TRUE);
-            mtd_getCallingUid = getArtMethodAddress(reflectedMethod, methodId);
-        } else {
-            mtd_getCallingUid = (size_t) methodId;
-        }
-
-        int nativeFuncOffset = patchEnv.native_offset;
-
-        if (patchEnv.translation_layer) {
-            // Translation layer (Berberis): can't hook native methods at all.
-            // RegisterNatives from ARM64-translated code doesn't create proper x86_64
-            // trampolines — ART stores raw ARM64 addresses and crashes (SEGV_ACCERR).
-            // Skip the hook; getCallingUid will use ART's original implementation.
-            // Virtual UID mapping is degraded but the app won't crash.
-            ALOGI("replaceGetCallingUid: skipping on translation layer");
-            return;
-        }
-
-        if (nativeFuncOffset > 0 && mtd_getCallingUid != 0) {
-            // Real device: direct ArtMethod swap
-            void **jniFuncPtr = (void **) (mtd_getCallingUid + nativeFuncOffset);
-            patchEnv.jni_orig_getCallingUid = (Function_getCallingUid) (*jniFuncPtr);
-            if (patchEnv.jni_orig_getCallingUid != NULL) {
-                *jniFuncPtr = (void *) getCallingUid_hook;
-                ALOGI("replaceGetCallingUid: ArtMethod swap OK (offset=%d, orig=%p)",
-                      nativeFuncOffset, patchEnv.jni_orig_getCallingUid);
-                return;
-            }
-        }
-        // Fallback: ArtMethod pointer swap failed, use registerNatives instead.
-        // getCallingUid_hook will use IPCThreadState as the original implementation.
-        ALOGI("replaceGetCallingUid: ArtMethod swap failed (offset=%d, addr=%p), using registerNatives",
-              nativeFuncOffset, (void *) mtd_getCallingUid);
-        patchEnv.jni_orig_getCallingUid = NULL;
-        JNINativeMethod nm = {(char *) "getCallingUid", (char *) "()I", (void *) getCallingUid_hook};
-        env->RegisterNatives(binderClass.get(), &nm, 1);
-    } else {
-        JNIEnv *env = Environment::current();
-        JNINativeMethod nm = {(char *) "getCallingUid", (char *) "()I", (void *) getCallingUid_hook};
-        env->RegisterNatives(binderClass.get(), &nm, 1);
-    }
-}
-
 inline void
 replaceOpenDexFileMethod(jobject javaMethod, jboolean isArt, int apiLevel) {
     if (!javaMethod) {
@@ -625,23 +533,9 @@ void hookAndroidVM(JArrayClass<jobject> javaMethods,
                                                                 NULL);
     patchEnv.api_level = apiLevel;
     void *soInfo = getDvmOrArtSOHandle();
-    patchEnv.method_onGetCallingUid = nativeEngineClass->getStaticMethod<jint(jint)>(
-            "onGetCallingUid").getId();
     patchEnv.method_onOpenDexFileNative = env->GetStaticMethodID(nativeEngineClass.get(),
                                                                  "onOpenDexFileNative",
                                                                  "([Ljava/lang/String;)V");
-
-    // Always resolve IPCThreadState functions (primary for Dalvik, fallback for ART on API 34+)
-    patchEnv.IPCThreadState_self = (int (*)(void)) dlsym(RTLD_DEFAULT,
-                                                         "_ZN7android14IPCThreadState4selfEv");
-    patchEnv.native_getCallingUid = (int (*)(int)) dlsym(RTLD_DEFAULT,
-                                                         "_ZNK7android14IPCThreadState13getCallingUidEv");
-    if (patchEnv.IPCThreadState_self == NULL) {
-        patchEnv.IPCThreadState_self = (int (*)(void)) dlsym(RTLD_DEFAULT,
-                                                             "_ZN7android14IPCThreadState13getCallingUidEv");
-    }
-    ALOGI("hookAndroidVM: IPCThreadState_self=%p, native_getCallingUid=%p",
-          patchEnv.IPCThreadState_self, patchEnv.native_getCallingUid);
 
     if (isArt) {
         patchEnv.art_work_around_app_jni_bugs = dlsym(soInfo, "art_work_around_app_jni_bugs");
@@ -666,7 +560,8 @@ void hookAndroidVM(JArrayClass<jobject> javaMethods,
         }
     }
     measureNativeOffset(isArt);
-    replaceGetCallingUid(isArt);
+    // CloneBox: preserve Binder's real caller for Android system callbacks.
+    // The virtual user mapping belongs to container IPC, not Binder.getCallingUid().
 
     replaceOpenDexFileMethod(javaMethods.getElement(OPEN_DEX).get(), isArt,
                              apiLevel);

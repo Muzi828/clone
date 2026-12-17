@@ -124,7 +124,9 @@ public final class InvocationStubManager {
 			return;
 		}
 		if (VirtualCore.get().isVAppProcess()) {
-			addInjector(new LibCoreStub());
+			// Android system services and files use the process UID. Clone identity
+			// remains in VClientImpl and the virtual package/activity managers.
+		addInjector(new LibCoreStub());
 			addInjector(new ActivityManagerStub());
 			addInjector(new PackageManagerStub());
 			if (Build.VERSION.SDK_INT >= 28) {

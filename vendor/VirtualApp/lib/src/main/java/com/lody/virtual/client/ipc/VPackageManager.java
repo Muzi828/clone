@@ -15,7 +15,6 @@ import android.os.RemoteException;
 
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
-import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.server.IPackageInstaller;
 import com.lody.virtual.server.IPackageManager;
 
@@ -206,40 +205,19 @@ public class VPackageManager {
             if (info == null) {
                 return null;
             }
-            final int P = 28;
-            String APACHE_LEGACY = "/system/framework/org.apache.http.legacy.boot.jar";
-            if (!new File(APACHE_LEGACY).exists()) {
-                APACHE_LEGACY = "/system/framework/org.apache.http.legacy.jar";
-            }
-            List<String> sharedLibraries = getInterface().getSharedLibraries(packageName);
-            boolean forceAdd = sharedLibraries.contains("org.apache.http.legacy");
-
-            // https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/pm/parsing/library/OrgApacheHttpLegacyUpdater.java;l=36?q=OrgApacheHttpLegacyUpdater&ss=android%2Fplatform%2Fsuperproject:frameworks%2Fbase%2Fservices%2Fcore%2Fjava%2Fcom%2Fandroid%2Fserver%2Fpm%2Fparsing%2Flibrary%2F
-            if (android.os.Build.VERSION.SDK_INT >= P && info.targetSdkVersion < P || forceAdd) {
-                String[] newSharedLibraryFiles;
-                if (info.sharedLibraryFiles == null) {
-                    newSharedLibraryFiles = new String[]{APACHE_LEGACY};
-                } else {
-                    int newLength = info.sharedLibraryFiles.length + 1;
-                    newSharedLibraryFiles = new String[newLength];
-                    System.arraycopy(info.sharedLibraryFiles, 0, newSharedLibraryFiles, 0, newLength - 1);
-                    newSharedLibraryFiles[newLength - 1] = APACHE_LEGACY;
+            // An installed APK already has a platform-resolved library list.
+            // Only supply legacy HTTP for copied applications that request it.
+            if (info.sourceDir != null && !info.sourceDir.startsWith("/data/app/")) {
+                List<String> libraries = getInterface().getSharedLibraries(packageName);
+                if (info.targetSdkVersion < 28 || (libraries != null && libraries.contains("org.apache.http.legacy"))) {
+                    File legacy = new File("/system/framework/org.apache.http.legacy.boot.jar");
+                    if (!legacy.isFile()) legacy = new File("/system/framework/org.apache.http.legacy.jar");
+                    String[] old = info.sharedLibraryFiles == null ? new String[0] : info.sharedLibraryFiles;
+                    if (legacy.isFile() && !java.util.Arrays.asList(old).contains(legacy.getPath())) {
+                        info.sharedLibraryFiles = java.util.Arrays.copyOf(old, old.length + 1);
+                        info.sharedLibraryFiles[old.length] = legacy.getPath();
+                    }
                 }
-                info.sharedLibraryFiles = newSharedLibraryFiles;
-            }
-
-            String TEST_BASE = "/system/framework/android.test.base.jar";
-            if (BuildCompat.isR() && new File(TEST_BASE).exists()) {
-                String[] newSharedLibraryFiles;
-                if (info.sharedLibraryFiles == null) {
-                    newSharedLibraryFiles = new String[]{TEST_BASE};
-                } else {
-                    int newLength = info.sharedLibraryFiles.length + 1;
-                    newSharedLibraryFiles = new String[newLength];
-                    System.arraycopy(info.sharedLibraryFiles, 0, newSharedLibraryFiles, 0, newLength - 1);
-                    newSharedLibraryFiles[newLength - 1] = TEST_BASE;
-                }
-                info.sharedLibraryFiles = newSharedLibraryFiles;
             }
             return info;
         } catch (RemoteException e) {

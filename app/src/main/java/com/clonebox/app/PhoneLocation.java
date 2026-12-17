@@ -25,7 +25,7 @@ final class PhoneLocation {
     }
     static void ask(Activity a) {
         new AlertDialog.Builder(a).setTitle("允许读取手机位置？")
-            .setMessage("点「我的位置」时获取一次手机定位，用于地图选点。地图会联网加载所在区域。分身与本应用共享系统权限，建议选择「仅这一次」。也可拒绝并手动选点。")
+            .setMessage("点定位图标时获取一次手机位置，地图会联网加载所在区域。建议选择「仅这一次」，也可拒绝并在地图上选点。")
             .setNegativeButton("取消",null)
             .setPositiveButton("继续",(d,w)->a.requestPermissions(new String[]{APPROX,PRECISE},REQUEST)).show();
     }

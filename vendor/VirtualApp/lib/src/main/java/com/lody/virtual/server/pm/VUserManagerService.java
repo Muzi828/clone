@@ -1,3 +1,4 @@
+// CloneBox: retire per-user location state together with the virtual user.
 package com.lody.virtual.server.pm;
 
 import android.app.Activity;
@@ -25,6 +26,7 @@ import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.os.VUserInfo;
 import com.lody.virtual.os.VUserManager;
 import com.lody.virtual.server.am.VActivityManagerService;
+import com.lody.virtual.server.location.VirtualLocationService;
 import com.lody.virtual.server.IUserManager;
 
 import org.xmlpull.v1.XmlPullParser;
@@ -778,6 +780,7 @@ public class VUserManagerService extends IUserManager.Stub {
     private void removeUserStateLocked(int userHandle) {
         // Cleanup package manager settings
         mPm.cleanUpUser(userHandle);
+        VirtualLocationService.get().removeUserConfig(userHandle);
 
         // Remove this user from the list
         mUsers.remove(userHandle);
@@ -870,7 +873,10 @@ public class VUserManagerService extends IUserManager.Stub {
         synchronized (mPackagesLock) {
             int i = mNextUserId;
             while (i < Integer.MAX_VALUE) {
-                if (mUsers.indexOfKey(i) < 0 && !mRemovingUserIds.contains(i)) {
+                // An earlier version may have left an orphaned location behind.
+                // Skip that ID without overwriting its data during user creation.
+                if (mUsers.indexOfKey(i) < 0 && !mRemovingUserIds.contains(i)
+                        && !VirtualLocationService.get().hasUserConfig(i)) {
                     break;
                 }
                 i++;

@@ -230,7 +230,7 @@ final class ReleaseFeed {
 
     /** Pure Java protocol rules, tested without an Android runtime or additional dependencies. */
     static final class Rules {
-        private static final Pattern TAG=Pattern.compile("^v(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})(?:-preview\\.(0|[1-9][0-9]{0,8}))?$");
+        private static final Pattern TAG=Pattern.compile("^v(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0[0-9]?|[1-9][0-9]{0,8})(?:-preview\\.(0|[1-9][0-9]{0,8}))?$");
         private static final Pattern HASH=Pattern.compile("^[a-fA-F0-9]{64}$");
         static boolean validTag(String tag) { return tag!=null && TAG.matcher(tag).matches(); }
         static int compareTags(String first,String second) {

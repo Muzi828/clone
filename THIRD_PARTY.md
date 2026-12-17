@@ -2,7 +2,13 @@
 
 本清单核对日期为 2026-12-16，范围包括当前 APK 的两个 Maven 运行依赖与关键 native 组件。许可文本保存在 [third_party/licenses](third_party/licenses/)，下载来源和 SHA-256 在 [license-sources.json](third_party/license-sources.json)。这是实际来源记录，不是对全部上游代码权属或所有发行场景的法律保证。
 
-## 当前构建
+## 独立兼容组件
+
+从 0.1.10 开始，本地配套构建使用 [BlackBoxReborn 固定提交 7d0a947e](https://github.com/fdavids77/BlackBoxReborn/tree/7d0a947e26de762cc096037ad6fab4565bc57a0d) 的部分 Java 源码、AIDL、资源、反射模块和注解处理器。筛选与兼容修改见 [prepare.py](tests/blackbox-lab/prepare.py)，附加依赖见 [build.gradle](tests/blackbox-lab/build.gradle)。该提交的 [LICENSE](https://github.com/fdavids77/BlackBoxReborn/blob/7d0a947e26de762cc096037ad6fab4565bc57a0d/LICENSE) 文本为 Apache-2.0，已原样打入组件 assets。该提交的 README 同时声明 GPL-3.0。两处声明存在差异，对外分发前需核实授权及对应源码要求。
+
+主程序启动过渡页参考 [NestSpace 的 LaunchLoadingView](https://github.com/chuccp/NestSpace/blob/1738a675f0c834c1b2db9a5eba07b522b698dbdf/app/src/main/java/com/coke/nestspace/container/LaunchLoadingView.kt) 的布局，使用 Android Canvas 独立绘制。NestSpace 对照引擎未打入配套 APK。
+
+## 主程序构建
 
 根目录 `settings.gradle` 为引擎选择 `vendor/VirtualApp/lib/clonebox.gradle`。仅运行根目录构建；`vendor/VirtualApp/lib/build.gradle` 保留为历史上游文件，不参与本 APK 构建。
 

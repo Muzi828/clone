@@ -27,6 +27,8 @@ public class VASettings {
      * App run in VA will allowed to create shortcut on your Desktop.
      */
     public static boolean ENABLE_INNER_SHORTCUT = true;
+    /** CloneBox stores only installation templates in user zero. */
+    public static boolean RESERVE_USER_ZERO_FOR_TEMPLATES = false;
 
     /**
      * If enable,

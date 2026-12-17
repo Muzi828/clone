@@ -609,9 +609,11 @@ public class VPackageManagerService extends IPackageManager.Stub {
         synchronized (mPackages) {
             for (VPackage.ProviderComponent p : mProvidersByComponent.values()) {
                 PackageSetting ps = (PackageSetting) p.owner.mExtras;
-                if (processName == null || ps.appId == VUserHandle.getAppId(vuid) && p.info.processName.equals(processName)) {
+                if (!ps.isInstalled(userId) || ps.isHidden(userId)) continue;
+                if (!p.info.enabled && (flags & PackageManager.MATCH_DISABLED_COMPONENTS) == 0) continue;
+                if (processName == null || ps.appId == VUserHandle.getAppId(vuid) && processName.equals(p.info.processName)) {
                     ProviderInfo providerInfo = PackageParserEx.generateProviderInfo(p, flags, ps.readUserState(userId), userId);
-                    finalList.add(providerInfo);
+                    if (providerInfo != null) finalList.add(providerInfo);
                 }
             }
         }
@@ -750,6 +752,7 @@ public class VPackageManagerService extends IPackageManager.Stub {
             VPackage p = mPackages.get(packageName);
             if (p != null) {
                 PackageSetting ps = (PackageSetting) p.mExtras;
+                if (!ps.isInstalled(userId) || ps.isHidden(userId)) return -1;
                 return VUserHandle.getUid(userId, ps.appId);
             }
             return -1;

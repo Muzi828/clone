@@ -2,17 +2,14 @@ package com.clonebox.app;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
-import android.net.Uri;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -20,35 +17,39 @@ import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
 
-/** Native, north-up WGS84 map. The fixed blue pin is the exact selected center. */
+/** The map uses AMap projection, while callers always read and write WGS84. */
 public final class PlaceMapView extends View {
-    public static final int MIN_ZOOM=2, MAX_ZOOM=19;
-    private static final int BLUE=0xff4263eb, INK=0xff263653;
+    public static final int MIN_ZOOM=2, MAX_ZOOM=AmapViewport.MAX_ZOOM;
+    private static final int BLUE=Ui.BLUE, INK=0xff263653;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-    private final RectF target=new RectF(), attributionBounds=new RectF(), retryBounds=new RectF();
+    private final RectF target=new RectF(), retryBounds=new RectF();
     private final Path pin=new Path();
     private final GestureDetector gestures;
     private final ScaleGestureDetector scales;
     private final float density;
     private double centerX=MapProjection.longitudeToX(121.4737), centerY=MapProjection.latitudeToY(31.2304), level=12;
-    private TileStore tiles;
+    private AmapViewport viewport;
+    private final String amapKey;
     private ValueAnimator animation;
     private Runnable changeListener;
     private Consumer<String> statusListener;
     private String status="";
     private boolean touchedControl, pinching;
-    private int visibleLoaded;
+    private boolean imageVisible;
 
     public PlaceMapView(Context context) {
+        this(context,"");
+    }
+    PlaceMapView(Context context, String amapKey) {
         super(context);
+        this.amapKey=AmapService.normalizeKey(amapKey);
+        boolean configured=!this.amapKey.isEmpty();
+        if(!configured) status=AmapService.NOT_CONFIGURED;
         density=getResources().getDisplayMetrics().density;
-        setFocusable(true); setClickable(true); setMinimumHeight(dp(240));
+        setFocusable(configured); setClickable(configured); setMinimumHeight(dp(240));
         setBackgroundColor(0xffedf1f4);
         updateDescription();
         scales=new ScaleGestureDetector(context,new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -88,14 +89,21 @@ public final class PlaceMapView extends View {
     /** Programmatic positioning is silent, so coordinate edits never cause recursive UI callbacks. */
     public void moveTo(double latitude,double longitude,int zoom) {
         cancelAnimation();
-        centerX=MapProjection.longitudeToX(longitude); centerY=MapProjection.latitudeToY(latitude);
+        Coordinates p=MapCoordinates.toMap(new Coordinates(latitude,longitude));
+        centerX=MapProjection.longitudeToX(p.longitude); centerY=MapProjection.latitudeToY(p.latitude);
         level=Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,zoom)); updateDescription(); invalidate();
     }
-    public double latitude() { return MapProjection.yToLatitude(centerY); }
-    public double longitude() { return MapProjection.xToLongitude(centerX); }
+    private Coordinates gps() {
+        Coordinates p=new Coordinates(MapProjection.yToLatitude(centerY),MapProjection.xToLongitude(centerX));
+        return MapCoordinates.toGps(p);
+    }
+    public double latitude() { return gps().latitude; }
+    public double longitude() { return gps().longitude; }
     public int zoom() { return (int)Math.round(level); }
     /** Intended for the surrounding screen's user-operated plus/minus buttons. */
-    public void zoomBy(int delta) { animateZoom(Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,zoom()+delta)),getWidth()/2f,getHeight()/2f); }
+    public void zoomBy(int delta) {
+        if(!amapKey.isEmpty()) animateZoom(Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,zoom()+delta)),getWidth()/2f,getHeight()/2f);
+    }
     public void setOnChangeListener(Runnable callback) { changeListener=callback; }
     public void setStatusListener(Consumer<String> listener) {
         statusListener=listener;
@@ -103,18 +111,22 @@ public final class PlaceMapView extends View {
     }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if(tiles==null) tiles=new TileStore(getContext(),this::tilesChanged);
+        if(!amapKey.isEmpty() && viewport==null) viewport=new AmapViewport(amapKey,this::imageChanged);
         invalidate();
     }
     @Override protected void onDetachedFromWindow() {
         cancelAnimation();
-        if(tiles!=null) { tiles.close(); tiles=null; }
+        if(viewport!=null) { viewport.close(); viewport=null; }
         super.onDetachedFromWindow();
     }
     private int dp(float value) { return Math.round(value*density); }
-    private double worldPixels() { return MapProjection.worldPixels(level,dp(256)); }
-    private void tilesChanged() {
-        String next=tiles==null ? "" : tiles.status();
+    private double mapScale() {
+        return Math.max(density, Math.max(getWidth(),getHeight())*Math.sqrt(2)/1024);
+    }
+    private double worldPixels() { return MapProjection.worldPixels(level,256*mapScale()); }
+    private void imageChanged() {
+        if(viewport==null) return;
+        String next=viewport.status();
         if(!next.equals(status)) { status=next; if(statusListener!=null) statusListener.accept(status); }
         postInvalidateOnAnimation();
     }
@@ -123,7 +135,11 @@ public final class PlaceMapView extends View {
         if(changeListener!=null) changeListener.run();
     }
     private void updateDescription() {
-        setContentDescription(String.format(Locale.CHINA,"位置地图，纬度 %.5f，经度 %.5f，缩放 %d。拖动选点，双击放大，双指缩放。",latitude(),longitude(),zoom()));
+        if(amapKey.isEmpty()) {
+            setContentDescription(AmapService.NOT_CONFIGURED+"，请前往我的，密钥管理");
+            return;
+        }
+        setContentDescription(String.format(Locale.CHINA,"位置地图，纬度 %.3f，经度 %.3f，缩放 %d。拖动选点，双击放大，双指缩放。",latitude(),longitude(),zoom()));
     }
     private void cancelAnimation() { if(animation!=null) { animation.cancel(); animation=null; } }
     private void zoomAt(double next,float focusX,float focusY,boolean notify) {
@@ -155,53 +171,34 @@ public final class PlaceMapView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if(getWidth()<=0 || getHeight()<=0) return;
-        int tileZoom=Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,(int)Math.floor(level)));
-        int dimension=1<<tileZoom;
-        double tileSize=dp(256)*Math.pow(2,level-tileZoom), world=tileSize*dimension;
-        double left=centerX*world-getWidth()/2.0, top=centerY*world-getHeight()/2.0;
-        int minX=(int)Math.floor(left/tileSize), maxX=(int)Math.floor((left+getWidth()-1)/tileSize);
-        int minY=Math.max(0,(int)Math.floor(top/tileSize)), maxY=Math.min(dimension-1,(int)Math.floor((top+getHeight()-1)/tileSize));
-        List<TileStore.Key> visible=new ArrayList<>(); visibleLoaded=0;
-        for(int row=minY;row<=maxY;row++) for(int column=minX;column<=maxX;column++) {
-            int wrapped=((column%dimension)+dimension)%dimension;
-            TileStore.Key key=new TileStore.Key(tileZoom,wrapped,row); visible.add(key);
-            float x=(float)(column*tileSize-left), y=(float)(row*tileSize-top);
-            target.set(x,y,(float)(x+tileSize+.5),(float)(y+tileSize+.5));
-            Bitmap bitmap=tiles==null ? null : tiles.peek(key);
-            if(bitmap!=null) { paint.setColor(Color.WHITE); canvas.drawBitmap(bitmap,null,target,paint); visibleLoaded++; }
-            else if(drawCachedAncestor(canvas,target,key)) visibleLoaded++;
-            else drawPlaceholder(canvas,target,column,row);
+        if(amapKey.isEmpty()) {
+            drawSetupHint(canvas);
+            return;
         }
-        // Request only currently visible tiles, starting nearest the selection pin.
-        visible.sort(Comparator.comparingDouble(key -> {
-            double dx=MapProjection.shortestXDelta(centerX,(key.x+.5)/dimension), dy=(key.y+.5)/dimension-centerY;
-            return dx*dx+dy*dy;
-        }));
-        if(tiles!=null) tiles.setVisible(visible);
+        if(viewport==null) return;
+        imageVisible=viewport.draw(canvas,getWidth(),getHeight(),centerX,centerY,level,mapScale());
+        status=viewport.status();
         drawPin(canvas);
         drawScale(canvas);
-        drawAttribution(canvas);
         drawStatus(canvas);
     }
-    private void drawPlaceholder(Canvas canvas,RectF rect,int x,int y) {
-        paint.setStyle(Paint.Style.FILL); paint.setColor(((x+y)&1)==0 ? 0xffedf1f4 : 0xffe8eef2); canvas.drawRect(rect,paint);
-        paint.setColor(0xffdae3e9); paint.setStrokeWidth(dp(.65f));
-        canvas.drawLine(rect.left,rect.top,rect.right,rect.top,paint); canvas.drawLine(rect.left,rect.top,rect.left,rect.bottom,paint);
-        float cx=rect.centerX(),cy=rect.centerY();
-        paint.setColor(0xffd6e0e8); canvas.drawCircle(cx,cy,dp(2),paint);
-    }
-    private boolean drawCachedAncestor(Canvas canvas,RectF destination,TileStore.Key key) {
-        if(tiles==null) return false;
-        for(int difference=1;difference<=3 && key.z-difference>=MIN_ZOOM;difference++) {
-            int factor=1<<difference;
-            Bitmap parent=tiles.peek(new TileStore.Key(key.z-difference,key.x/factor,key.y/factor));
-            if(parent==null) continue;
-            int x=key.x%factor,y=key.y%factor;
-            Rect source=new Rect(x*parent.getWidth()/factor,y*parent.getHeight()/factor,
-                    (x+1)*parent.getWidth()/factor,(y+1)*parent.getHeight()/factor);
-            paint.setColor(Color.WHITE); canvas.drawBitmap(parent,source,destination,paint); return true;
-        }
-        return false;
+    private void drawSetupHint(Canvas canvas) {
+        // Leave the lower part of the viewport free for the location button.
+        float x=getWidth()/2f;
+        float y=Math.min(getHeight()*.46f, Math.max(getHeight()*.25f,getHeight()-dp(132)));
+        float sp=TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,1,getResources().getDisplayMetrics());
+        float unit=Math.min(sp,Math.min(getWidth()/125f,getHeight()/84f));
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        paint.setTextSize(16*unit);
+        paint.setColor(INK);
+        canvas.drawText(AmapService.NOT_CONFIGURED,x,y,paint);
+        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTextSize(13*unit);
+        paint.setColor(0xff627389);
+        canvas.drawText("我的 → 密钥管理",x,y+24*unit,paint);
+        paint.setTextAlign(Paint.Align.LEFT);
     }
     private void drawPin(Canvas canvas) {
         float x=getWidth()/2f,y=getHeight()/2f;
@@ -232,37 +229,16 @@ public final class PlaceMapView extends View {
         canvas.drawLine(x,y-dp(4),x,y,paint); canvas.drawLine(getWidth()-dp(16),y-dp(4),getWidth()-dp(16),y,paint);
     }
     private static String formatScale(double value) { return value>=1 ? String.format(Locale.ROOT,"%.0f",value) : String.format(Locale.ROOT,"%.1f",value); }
-    private void drawAttribution(Canvas canvas) {
-        String text=tiles==null ? "© OpenStreetMap contributors" : tiles.attribution();
-        paint.setTypeface(Typeface.create("sans-serif",Typeface.NORMAL)); paint.setTextSize(dp(10));
-        float maxWidth=Math.max(dp(80),getWidth()-dp(125));
-        // Keep the full attribution visible, wrapping long provider credits instead of truncating.
-        List<String> lines=new ArrayList<>(); String remaining=text;
-        while(!remaining.isEmpty()) {
-            int count=paint.breakText(remaining,true,maxWidth,null);
-            if(count<=0) count=1;
-            if(count<remaining.length()) { int space=remaining.lastIndexOf(' ',count); if(space>0) count=space; }
-            lines.add(remaining.substring(0,count).trim()); remaining=remaining.substring(count).trim();
-        }
-        float width=0; for(String line:lines) width=Math.max(width,paint.measureText(line));
-        float height=dp(8)+lines.size()*dp(13);
-        attributionBounds.set(dp(10),getHeight()-dp(10)-height,dp(24)+width,getHeight()-dp(10));
-        paint.setColor(0xedffffff); canvas.drawRoundRect(attributionBounds,dp(5),dp(5),paint);
-        paint.setColor(0xff415774);
-        float baseline=attributionBounds.top+dp(13);
-        for(String line:lines) { canvas.drawText(line,attributionBounds.left+dp(7),baseline,paint); baseline+=dp(13); }
-    }
     private void drawStatus(Canvas canvas) {
         retryBounds.setEmpty();
         if(!status.isEmpty()) {
-            String label="地图未完全加载 · 点击重试";
-            if(visibleLoaded>0) label="部分区域暂不可用 · 重试";
+            String label=status+" · 重试";
             paint.setTextSize(dp(12)); paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
             float width=Math.min(getWidth()-dp(24),paint.measureText(label)+dp(26));
             retryBounds.set(dp(12),dp(12),dp(12)+width,dp(48));
-            paint.setColor(0xfafff8e7); canvas.drawRoundRect(retryBounds,dp(18),dp(18),paint);
-            paint.setColor(0xff886226); canvas.drawText(label,retryBounds.left+dp(13),retryBounds.top+dp(23),paint);
-        } else if(visibleLoaded==0) {
+            paint.setColor(Ui.BLUE_TINT); canvas.drawRoundRect(retryBounds,dp(18),dp(18),paint);
+            paint.setColor(Ui.BLUE_INK); canvas.drawText(label,retryBounds.left+dp(13),retryBounds.top+dp(23),paint);
+        } else if(!imageVisible) {
             String label="正在加载地图…";
             paint.setTextSize(dp(12)); paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
             target.set(dp(12),dp(12),dp(38)+paint.measureText(label),dp(46));
@@ -271,9 +247,9 @@ public final class PlaceMapView extends View {
         }
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
-        if(!isEnabled()) return false;
+        if(!isEnabled() || amapKey.isEmpty()) return false;
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN) {
-            touchedControl=attributionBounds.contains(event.getX(),event.getY()) || retryBounds.contains(event.getX(),event.getY());
+            touchedControl=retryBounds.contains(event.getX(),event.getY());
             if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(true);
         }
         if(touchedControl) {
@@ -283,12 +259,10 @@ public final class PlaceMapView extends View {
             }
             if(event.getActionMasked()==MotionEvent.ACTION_UP) {
                 performClick();
-                if(attributionBounds.contains(event.getX(),event.getY())) {
-                    try {
-                        Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse(tiles==null ? "https://www.openstreetmap.org/copyright" : tiles.copyrightUrl()));
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); getContext().startActivity(intent);
-                    } catch(Exception unavailable) { announceForAccessibility("无法打开浏览器，请访问 openstreetmap.org/copyright"); }
-                } else if(retryBounds.contains(event.getX(),event.getY()) && tiles!=null) { tiles.retry(); invalidate(); }
+                if(viewport!=null && retryBounds.contains(event.getX(),event.getY())) {
+                    viewport.retry();
+                    invalidate();
+                }
                 if(getParent()!=null) getParent().requestDisallowInterceptTouchEvent(false);
             }
             return true;
@@ -303,10 +277,12 @@ public final class PlaceMapView extends View {
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(info);
+        if(amapKey.isEmpty()) return;
         info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,"放大地图"));
         info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,"缩小地图"));
     }
     @Override public boolean performAccessibilityAction(int action,Bundle args) {
+        if(amapKey.isEmpty()) return super.performAccessibilityAction(action,args);
         if(action==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { zoomBy(1); return true; }
         if(action==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) { zoomBy(-1); return true; }
         return super.performAccessibilityAction(action,args);

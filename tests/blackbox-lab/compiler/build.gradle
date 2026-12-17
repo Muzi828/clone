@@ -1,0 +1,7 @@
+plugins { id 'java-library' }
+sourceSets.main.java.srcDirs = [rootProject.file('build/selected/compiler/src/main/java')]
+dependencies {
+    implementation project(':reflection')
+    implementation 'com.squareup:javapoet:1.13.0'
+    compileOnly 'com.google.auto.service:auto-service-annotations:1.1.1'
+}

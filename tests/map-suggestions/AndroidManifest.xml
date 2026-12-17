@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- No network, location, package enumeration or engine services in this APK. -->
+    <uses-permission tools:node="removeAll" />
+    <application android:name="com.clonebox.app.MapDemoApplication"
+        android:label="分身空间 · 离线搜索测试" android:theme="@style/AppTheme"
+        android:icon="@drawable/ic_launcher" android:allowBackup="false"
+        android:usesCleartextTraffic="false" tools:node="replace">
+        <activity android:name="com.clonebox.app.LocationActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
+        <activity android:name="com.clonebox.app.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

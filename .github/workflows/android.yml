@@ -47,17 +47,26 @@ jobs:
           test -f gradle/wrapper/gradle-wrapper.jar
           chmod +x gradlew
 
-      - name: Validate coordinates, map projection and release update rules
+      - name: Validate maps, launch observation, update rules and permissions
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p build/core-tests
           javac -encoding UTF-8 -classpath "$ANDROID_HOME/platforms/android-35/android.jar" -d build/core-tests \
-            app/src/main/java/com/clonebox/app/Coordinates.java tests/CoordinatesTest.java app/src/main/java/com/clonebox/app/MapProjection.java tests/MapProjectionTest.java app/src/main/java/com/clonebox/app/UpdateChecks.java tests/UpdateChecksTest.java app/src/main/java/com/clonebox/app/ReleaseFeed.java tests/ReleaseFeedTest.java
+            app/src/main/java/com/clonebox/app/Coordinates.java tests/CoordinatesTest.java \
+            app/src/main/java/com/clonebox/app/MapCoordinates.java tests/MapCoordinatesTest.java \
+            app/src/main/java/com/clonebox/app/MapProjection.java tests/MapProjectionTest.java \
+            app/src/main/java/com/clonebox/app/LaunchObservation.java tests/LaunchObservationTest.java \
+            app/src/main/java/com/clonebox/app/UpdateChecks.java tests/UpdateChecksTest.java \
+            app/src/main/java/com/clonebox/app/ReleaseFeed.java tests/ReleaseFeedTest.java
           java -cp build/core-tests CoordinatesTest
+          java -cp build/core-tests com.clonebox.app.MapCoordinatesTest
           java -cp build/core-tests MapProjectionTest
+          java -cp build/core-tests com.clonebox.app.LaunchObservationTest
           java -cp build/core-tests UpdateChecksTest
           java -cp build/core-tests com.clonebox.app.ReleaseFeedTest
+          g++ -std=c++11 tests/SandboxFsTest.cpp -o build/core-tests/SandboxFsTest
+          build/core-tests/SandboxFsTest
           python3 tests/check-privacy.py --source
 
       - name: Restore release signing key
@@ -130,6 +139,8 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/CloneBox-preview.apk
           cp probe/build/outputs/apk/release/probe-release.apk dist/CloneBox-probe.apk
+          python3 tests/check-native-pages.py dist/CloneBox-preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 dist/CloneBox-preview.apk
           keytool -exportcert -alias "$CLONEBOX_KEY_ALIAS" \
             -keystore "$CLONEBOX_KEYSTORE_FILE" -storepass:env CLONEBOX_STORE_PASSWORD \
             -file "$RUNNER_TEMP/clonebox-signing-cert.der"

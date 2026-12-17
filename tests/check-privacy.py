@@ -59,6 +59,8 @@ def inspect(path: Path, is_host: bool) -> tuple[list[str], int]:
             errors.append("Missing the foreground approximate/precise permission pair")
         if "REQUEST_INSTALL_PACKAGES" not in requested:
             errors.append("Missing user-confirmed installer permission")
+        if "POST_NOTIFICATIONS" not in requested:
+            errors.append("Missing host notification permission")
         if not any(n.get(ANDROID + "name", "").endswith(".InstallResultReceiver")
                    and n.get(ANDROID + "exported") == "false" for n in application.findall("receiver")):
             errors.append("Missing private installation status receiver")

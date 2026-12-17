@@ -1,18 +1,14 @@
 // CloneBox modification notice: this file differs from the pinned upstream; see THIRD_PARTY.md and repository history.
 package com.lody.virtual.client;
 
-import android.os.Binder;
 import android.os.Build;
-import android.os.Process;
 
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.env.VirtualRuntime;
-import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.natives.NativeMethods;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.utils.DeviceUtil;
 import com.lody.virtual.helper.utils.VLog;
-import com.lody.virtual.os.VUserHandle;
 import com.lody.virtual.remote.InstalledAppInfo;
 
 import java.io.File;
@@ -174,11 +170,13 @@ public class NativeEngine {
         }
     }
 
-    static void launchEngine() {
+    static void launchEngine(boolean redirectDex) {
         if (sFlag) {
             return;
         }
-        Method[] methods = {NativeMethods.gOpenDexFileNative, NativeMethods.gCameraNativeSetup, NativeMethods.gAudioRecordNativeCheckPermission};
+        Method[] methods = {redirectDex ? NativeMethods.gOpenDexFileNative : null,
+                NativeMethods.gCameraNativeSetup, NativeMethods.gAudioRecordNativeCheckPermission};
+        if (methods[0] == null && methods[1] == null && methods[2] == null) return;
         try {
             nativeLaunchEngine(methods, VirtualCore.get().getHostPkg(), VirtualRuntime.isArt(), Build.VERSION.SDK_INT, NativeMethods.gCameraMethodType);
             VLog.i(TAG, "Native engine launched successfully on API " + Build.VERSION.SDK_INT);
@@ -193,22 +191,6 @@ public class NativeEngine {
         if (pid == android.os.Process.myPid()) {
             VLog.e(TAG, VLog.getStackTraceString(new Throwable()));
         }
-    }
-
-    public static int onGetCallingUid(int originUid) {
-        int callingPid = Binder.getCallingPid();
-        if (callingPid == Process.myPid()) {
-            return VClientImpl.get().getBaseVUid();
-        }
-        if (callingPid == VirtualCore.get().getSystemPid()) {
-            return Process.SYSTEM_UID;
-        }
-        int vuid = VActivityManager.get().getUidByPid(callingPid);
-        if (vuid != -1) {
-            return VUserHandle.getAppId(vuid);
-        }
-        VLog.w(TAG, String.format("Unknown uid: %s", callingPid));
-        return VClientImpl.get().getBaseVUid();
     }
 
     public static void onOpenDexFileNative(String[] params) {

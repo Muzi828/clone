@@ -1,3 +1,4 @@
+// CloneBox: dispatch one host intent per guest launch and propagate platform results.
 package com.lody.virtual.server.am;
 
 import android.app.ActivityManager;
@@ -35,6 +36,8 @@ import mirror.com.android.internal.R_Hide;
 import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE;
 import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK;
 import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
+import static com.lody.virtual.helper.compat.ActivityManagerCompat.START_INTENT_NOT_RESOLVED;
+import static com.lody.virtual.helper.compat.ActivityManagerCompat.START_TASK_TO_FRONT;
 
 /**
  * @author Lody
@@ -77,17 +80,15 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
     }
 
 
-    private void deliverNewIntentLocked(ActivityRecord sourceRecord, ActivityRecord targetRecord, Intent intent) {
-        if (targetRecord == null) {
-            return;
-        }
+    private boolean deliverNewIntentLocked(ActivityRecord sourceRecord, ActivityRecord targetRecord, Intent intent) {
+        if (targetRecord.process == null || targetRecord.process.client == null) return false;
         String creator = sourceRecord != null ? sourceRecord.component.getPackageName() : "android";
         try {
             targetRecord.process.client.scheduleNewIntent(creator, targetRecord.token, intent);
+            return true;
         } catch (RemoteException e) {
             e.printStackTrace();
-        } catch (NullPointerException npe) {
-            npe.printStackTrace();
+            return false;
         }
     }
 
@@ -203,6 +204,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
 
 
     int startActivitiesLocked(int userId, Intent[] intents, ActivityInfo[] infos, String[] resolvedTypes, IBinder token, Bundle options) {
+        if (intents == null || intents.length == 0 || infos == null || intents.length != infos.length) {
+            return START_INTENT_NOT_RESOLVED;
+        }
         optimizeTasksLocked();
         ReuseTarget reuseTarget = ReuseTarget.CURRENT;
         Intent intent = intents[0];
@@ -244,24 +248,14 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         } else if (reuseTarget == ReuseTarget.DOCUMENT) {
             reuseTask = findTaskByIntentLocked(userId, intent);
         }
-        Intent[] destIntents = startActivitiesProcess(userId, intents, infos, resultTo);
-        if (reuseTask == null) {
-            realStartActivitiesLocked(null, destIntents, resolvedTypes, options);
-        } else {
-            ActivityRecord top = topActivityInTask(reuseTask);
-            if (top != null) {
-                realStartActivitiesLocked(top.token, destIntents, resolvedTypes, options);
-            }
-        }
-        return 0;
-    }
-
-    private Intent[] startActivitiesProcess(int userId, Intent[] intents, ActivityInfo[] infos, ActivityRecord resultTo) {
+        ActivityRecord top = reuseTask == null ? null : topActivityInTask(reuseTask);
+        if (reuseTask != null && top == null) return START_INTENT_NOT_RESOLVED;
         Intent[] destIntents = new Intent[intents.length];
         for (int i = 0; i < intents.length; i++) {
             destIntents[i] = startActivityProcess(userId, resultTo, intents[i], infos[i]);
+            if (destIntents[i] == null) return START_INTENT_NOT_RESOLVED;
         }
-        return destIntents;
+        return realStartActivitiesLocked(top == null ? null : top.token, destIntents, resolvedTypes, options);
     }
 
 
@@ -269,7 +263,6 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                             String resultWho, int requestCode) {
         optimizeTasksLocked();
 
-        Intent destIntent;
         ActivityRecord sourceRecord = findActivityByToken(userId, resultTo);
         TaskRecord sourceTask = sourceRecord != null ? sourceRecord.task : null;
 
@@ -365,11 +358,11 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         }
 
         boolean taskMarked = false;
-        if (reuseTask == null) {
-            startActivityInNewTaskLocked(userId, intent, info, options);
+        if (reuseTask == null || topActivityInTask(reuseTask) == null) {
+            return startActivityInNewTaskLocked(userId, intent, info, options);
         } else {
             boolean delivered = false;
-            mAM.moveTaskToFront(reuseTask.taskId, 0);
+            if (reuseTask != sourceTask) mAM.moveTaskToFront(reuseTask.taskId, 0);
             boolean startTaskToFront = !clearTask && !clearTop && ComponentUtils.isSameIntent(intent, reuseTask.taskRoot);
 
             if (clearTarget.deliverIntent || singleTop) {
@@ -380,8 +373,8 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                 }
                 // Target activity is on top
                 if (topRecord != null && !topRecord.marked && topRecord.component.equals(intent.getComponent())) {
-                    deliverNewIntentLocked(sourceRecord, topRecord, intent);
-                    delivered = true;
+                    delivered = deliverNewIntentLocked(sourceRecord, topRecord, intent);
+                    if (!delivered) return START_INTENT_NOT_RESOLVED;
                 }
             }
             if (taskMarked) {
@@ -389,19 +382,20 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
                     scheduleFinishMarkedActivityLocked();
                 }
             }
-            if (!startTaskToFront) {
-                if (!delivered) {
-                    destIntent = startActivityProcess(userId, sourceRecord, intent, info);
-                    if (destIntent != null) {
-                        startActivityFromSourceTask(reuseTask, destIntent, info, resultWho, requestCode, options);
-                    }
-                }
-            }
+            // Bringing back a running task doesn't resume the new launch Intent.
+            if (startTaskToFront || delivered) return START_TASK_TO_FRONT;
+
+            // Keep startActivityForResult tied to its caller, even if another page is on top.
+            ActivityRecord anchor = sourceTask == reuseTask && !sourceRecord.marked
+                    ? sourceRecord : topActivityInTask(reuseTask);
+            if (anchor == null) return startActivityInNewTaskLocked(userId, intent, info, options);
+            Intent destIntent = startActivityProcess(userId, sourceRecord, intent, info);
+            if (destIntent == null) return START_INTENT_NOT_RESOLVED;
+            return realStartActivityLocked(anchor.token, destIntent, resultWho, requestCode, options);
         }
-        return 0;
     }
 
-    private void startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo info, Bundle options) {
+    private int startActivityInNewTaskLocked(int userId, Intent intent, ActivityInfo info, Bundle options) {
         Intent destIntent = startActivityProcess(userId, null, intent, info);
         if (destIntent != null) {
             destIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -420,7 +414,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             } else {
                 VirtualCore.get().getContext().startActivity(destIntent);
             }
+            return 0;
         }
+        return START_INTENT_NOT_RESOLVED;
     }
 
     private void scheduleFinishMarkedActivityLocked() {
@@ -445,18 +441,8 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         }
     }
 
-    private void startActivityFromSourceTask(TaskRecord task, Intent intent, ActivityInfo info, String resultWho,
-                                             int requestCode, Bundle options) {
-        ActivityRecord top = task.activities.isEmpty() ? null : task.activities.get(task.activities.size() - 1);
-        if (top != null) {
-            if (startActivityProcess(task.userId, top, intent, info) != null) {
-                realStartActivityLocked(top.token, intent, resultWho, requestCode, options);
-            }
-        }
-    }
-
-
-    private void realStartActivitiesLocked(IBinder resultTo, Intent[] intents, String[] resolvedTypes, Bundle options) {
+    private int realStartActivitiesLocked(IBinder resultTo, Intent[] intents, String[] resolvedTypes, Bundle options) {
+        if (IActivityManager.startActivities == null) return START_INTENT_NOT_RESOLVED;
         Class<?>[] types = IActivityManager.startActivities.paramList();
         Object[] args = new Object[types.length];
         if (types[0] == IApplicationThread.TYPE) {
@@ -467,21 +453,24 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         int resultToIndex = ArrayUtils.protoIndexOf(types, IBinder.class, 2);
         int optionsIndex = ArrayUtils.protoIndexOf(types, Bundle.class);
         int resolvedTypesIndex = intentsIndex + 1;
-        if (pkgIndex != -1) {
+        if (intentsIndex < 0 || resolvedTypesIndex >= types.length || types[resolvedTypesIndex] != String[].class
+                || resultToIndex < 0) return START_INTENT_NOT_RESOLVED;
+        if (pkgIndex != -1 && pkgIndex < intentsIndex) {
             args[pkgIndex] = VirtualCore.get().getHostPkg();
         }
         args[intentsIndex] = intents;
         args[resultToIndex] = resultTo;
         args[resolvedTypesIndex] = resolvedTypes;
-        args[optionsIndex] = options;
+        if (optionsIndex != -1) args[optionsIndex] = options;
         ClassUtils.fixArgs(types, args);
-        IActivityManager.startActivities.call(ActivityManagerNative.getDefault.call(),
-                (Object[]) args);
+        Integer result = IActivityManager.startActivities.call(ActivityManagerNative.getDefault.call(), args);
+        return result == null ? START_INTENT_NOT_RESOLVED : result;
     }
 
-    private void realStartActivityLocked(IBinder resultTo, Intent intent, String resultWho, int requestCode,
+    private int realStartActivityLocked(IBinder resultTo, Intent intent, String resultWho, int requestCode,
                                          Bundle options) {
-        Class<?>[] types = mirror.android.app.IActivityManager.startActivity.paramList();
+        if (IActivityManager.startActivity == null) return START_INTENT_NOT_RESOLVED;
+        Class<?>[] types = IActivityManager.startActivity.paramList();
         Object[] args = new Object[types.length];
         if (types[0] == IApplicationThread.TYPE) {
             args[0] = ActivityThread.getApplicationThread.call(VirtualCore.mainThread());
@@ -492,6 +481,9 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
         int resolvedTypeIndex = intentIndex + 1;
         int resultWhoIndex = resultToIndex + 1;
         int requestCodeIndex = resultToIndex + 2;
+        if (intentIndex < 0 || resolvedTypeIndex >= types.length || types[resolvedTypeIndex] != String.class
+                || resultToIndex < 0 || requestCodeIndex >= types.length || types[resultWhoIndex] != String.class
+                || types[requestCodeIndex] != int.class) return START_INTENT_NOT_RESOLVED;
 
         args[intentIndex] = intent;
         args[resultToIndex] = resultTo;
@@ -501,13 +493,13 @@ import static android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP;
             args[optionsIndex] = options;
         }
         args[resolvedTypeIndex] = intent.getType();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-            args[intentIndex - 1] = VirtualCore.get().getHostPkg();
-        }
+        // Some platforms also accept a callingFeatureId between the package and the Intent.
+        int pkgIndex = ArrayUtils.protoIndexOf(types, String.class);
+        if (pkgIndex != -1 && pkgIndex < intentIndex) args[pkgIndex] = VirtualCore.get().getHostPkg();
         ClassUtils.fixArgs(types, args);
 
-        mirror.android.app.IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(),
-                (Object[]) args);
+        Integer result = IActivityManager.startActivity.call(ActivityManagerNative.getDefault.call(), args);
+        return result == null ? START_INTENT_NOT_RESOLVED : result;
     }
 
     private String fetchStubActivity(int vpid, ActivityInfo targetInfo) {

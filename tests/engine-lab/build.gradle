@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' version '9.3.3' }
+
+android {
+    namespace 'com.coke.nestspace'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'com.clonebox.nestlab'
+        minSdk 34
+        targetSdk providers.gradleProperty("labTargetSdk").map { it.toInteger() }.getOrElse(37)
+        versionCode 1
+        versionName '1-test'
+    }
+    buildFeatures { aidl true; buildConfig true }
+    sourceSets {
+        main {
+            manifest.srcFile 'build/selected/AndroidManifest.xml'
+            java.srcDirs = ['src', 'build/selected/java']
+            kotlin.srcDirs = ['src', 'build/selected/java']
+            aidl.srcDirs = ['build/selected/aidl']
+            assets.srcDirs = ['build/selected/assets']
+            res.srcDirs = ['build/selected/res']
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
+}

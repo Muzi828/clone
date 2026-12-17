@@ -1,3 +1,4 @@
+// CloneBox: a running child cannot switch virtual users.
 package com.lody.virtual.client.stub;
 
 import android.content.ContentProvider;
@@ -40,8 +41,11 @@ public class StubCP extends ContentProvider {
 		IBinder token = BundleCompat.getBinder(extras,"_VA_|_binder_");
 		int vuid = extras.getInt("_VA_|_vuid_");
 		VClientImpl client = VClientImpl.get();
-		client.initProcess(token, vuid);
 		Bundle res = new Bundle();
+		if (!client.initProcess(token, vuid)) {
+			res.putBoolean("_VA_|_occupied_", true);
+			return res;
+		}
 		BundleCompat.putBinder(res, "_VA_|_client_", client.asBinder());
 		res.putInt("_VA_|_pid_", Process.myPid());
 		return res;

@@ -192,13 +192,13 @@ class MethodProxies {
             if (pkgName.equals(getHostPkg())) {
                 return method.invoke(who, args);
             }
-            int uid = VPackageManager.get().getPackageUid(pkgName, 0);
+            int uid = VPackageManager.get().getPackageUid(pkgName, getAppUserId());
             return VUserHandle.getAppId(uid);
         }
 
         @Override
         public boolean isEnable() {
-            return isAppProcess();
+            return isAppProcess() && getVUid() > 0;
         }
 
     }
@@ -788,11 +788,24 @@ class MethodProxies {
         }
 
         @Override
+        public boolean isEnable() {
+            return isAppProcess() && getVUid() > 0;
+        }
+
+        @Override
         public Object call(Object who, Method method, Object... args) throws Throwable {
             String processName = (String) args[0];
             int uid = ((Number) args[1]).intValue();
             int flags = ((Number) args[2]).intValue();
-            List<ProviderInfo> infos = VPackageManager.get().queryContentProviders(processName, uid, flags);
+            // CloneBox: a process-less query ignores uid. A filtered query can
+            // supply a process UID or ApplicationInfo.uid, never a different user.
+            if (processName == null || uid == getRealUid()) {
+                uid = getVUid();
+            } else if (uid >= 0) {
+                uid = VUserHandle.getUid(getAppUserId(), VUserHandle.getAppId(uid));
+            }
+            List<ProviderInfo> infos = uid < 0 ? java.util.Collections.emptyList()
+                    : VPackageManager.get().queryContentProviders(processName, uid, flags);
             if (ParceledListSliceCompat.isReturnParceledListSlice(method)) {
                 return ParceledListSliceCompat.create(infos);
             }

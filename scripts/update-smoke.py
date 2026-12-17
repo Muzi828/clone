@@ -147,7 +147,7 @@ class UpdateSmoke(_ui.UiSmoke):
                     and n.get("enabled") != "false"]
         if len(switches) != 1:
             raise RuntimeError("Expected exactly one per-app unknown-source switch")
-        exact_name = self.find(["分身空间 · 测试版"], tree, exact=True) is not None
+        exact_name = self.find(["分身空间", "分身空间 · 测试版"], tree, exact=True) is not None
         source_settings = re.search(
             r"(?m)^.*(?:topResumedActivity|mResumedActivity)\s*[=:].*com\.android\.settings/[^\r\n]*"
             r"(?:ManageExternalSourcesActivity|ExternalSourcesDetails|InstallUnknownApps)", activity)

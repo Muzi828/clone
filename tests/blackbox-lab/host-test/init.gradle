@@ -1,0 +1,14 @@
+// Use only with :app:assembleReleaseAndroidTest and the normal release signing environment.
+// Install the test APK separately so the installed host and its existing cards are retained.
+beforeProject { p ->
+    if (p.path != ':app') return
+    p.plugins.withId('com.android.application') {
+        p.androidComponents.finalizeDsl { android ->
+            android.testBuildType = 'release'
+            android.defaultConfig.testApplicationId = 'com.clonebox.app.hosttest'
+            android.defaultConfig.testInstrumentationRunner = 'com.clonebox.app.LaunchExisting'
+            android.sourceSets.getByName('androidTest').java.srcDir(
+                    p.rootProject.file('tests/blackbox-lab/host-test/src'))
+        }
+    }
+}

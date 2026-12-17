@@ -24,6 +24,8 @@ LOCAL_SRC_FILES := Jni/VAJni.cpp \
                    A64Inlinehook/And64InlineHook.cpp
 
 LOCAL_LDLIBS := -llog -latomic
+# CloneBox: align both 64-bit ELF variants for Android 4 KiB and 16 KiB kernels.
+LOCAL_LDFLAGS += -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384
 LOCAL_STATIC_LIBRARIES := fb
 
 include $(BUILD_SHARED_LIBRARY)

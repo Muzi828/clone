@@ -20,7 +20,7 @@ public final class UpdateActivity extends Activity {
     private final Runnable listener=this::render;
     private TextView headline,details,version,action,secondary,notes,permission;
     private ProgressBar progress;
-    private boolean awaitingGrant;
+    private boolean awaitingGrant, expandedNotes;
     private long selectedCode;
     private String selectedHash;
 
@@ -30,6 +30,7 @@ public final class UpdateActivity extends Activity {
         ui=new Ui(this);
         if(state!=null) {
             awaitingGrant=state.getBoolean("grant");
+            expandedNotes=state.getBoolean("notes");
             selectedCode=state.getLong("code"); selectedHash=state.getString("hash");
         }
         LinearLayout page=ui.stack(true); page.setBackgroundColor(0xfff3f7fc);
@@ -54,17 +55,19 @@ public final class UpdateActivity extends Activity {
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setProgressTintList(ColorStateList.valueOf(BLUE));
         card.addView(progress,MATCH_PARENT,ui.dp(16));
-        action=ui.label("",16,INK,true); ui.press(action,YELLOW,24,this::primary);
+        action=ui.label("",16,Color.WHITE,true); ui.press(action,BLUE,24,this::primary);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(MATCH_PARENT,ui.dp(49));lp.topMargin=ui.dp(12);
         card.addView(action,lp);
         secondary=ui.label("",14,BLUE,false); ui.press(secondary,0,14,()->{
             if (updates.state==AppUpdate.State.DOWNLOADING) updates.cancel(); else updates.check();
         });
         card.addView(secondary,MATCH_PARENT,ui.dp(46));
-        permission=ui.label("首次安装更新时，请按系统提示允许本应用安装软件，返回后由你确认安装。",13,MUTED,false);
+        permission=ui.label("请按系统提示确认安装。",13,MUTED,false);
         ui.pad(permission,4,14); body.addView(permission,MATCH_PARENT,WRAP_CONTENT);
         notes=ui.label("",14,INK,false); notes.setGravity(Gravity.START);
         notes.setLineSpacing(ui.dp(4),1); notes.setBackground(ui.bg(Color.WHITE,18)); ui.pad(notes,18,16);
+        notes.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        notes.setOnClickListener(v->{ expandedNotes=!expandedNotes; render(); });
         body.addView(notes,MATCH_PARENT,WRAP_CONTENT);
         setContentView(page);
     }
@@ -76,7 +79,8 @@ public final class UpdateActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
-        state.putBoolean("grant",awaitingGrant); state.putLong("code",selectedCode); state.putString("hash",selectedHash);
+        state.putBoolean("grant",awaitingGrant); state.putBoolean("notes",expandedNotes);
+        state.putLong("code",selectedCode); state.putString("hash",selectedHash);
     }
     private void primary(){
         switch(updates.state){
@@ -135,6 +139,7 @@ public final class UpdateActivity extends Activity {
         }
         headline.setText(title);
         details.setText(updates.message);
+        details.setVisibility(updates.message==null || updates.message.trim().isEmpty() || title.equals(updates.message.trim())?View.GONE:View.VISIBLE);
         version.setVisibility(r==null?View.GONE:View.VISIBLE);
         if(r!=null) version.setText(r.versionName+(r.size>0?String.format(Locale.CHINA,"  ·  %.1f MB",r.size/1048576d):""));
         progress.setVisibility(busy?View.VISIBLE:View.GONE);
@@ -148,7 +153,9 @@ public final class UpdateActivity extends Activity {
             String summary=r.notes.split("构建提交",2)[0].trim().replace("`","");
             String header="CloneBox "+r.versionName+" 兼容性测试版";
             if(summary.startsWith(header)) summary=summary.substring(header.length()).trim();
-            notes.setText("更新说明\n\n"+summary);
+            notes.setText((expandedNotes?"更新说明  ▴":"更新说明  ▾")+"\n\n"+summary);
+            notes.setMaxLines(expandedNotes?Integer.MAX_VALUE:4);
+            notes.setContentDescription(expandedNotes?"收起更新说明":"展开更新说明");
         }
     }
 }

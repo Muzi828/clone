@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <unistd.h>
 #include "And64InlineHook.hpp"
 #define   A64_MAX_INSTRUCTIONS 6
 #define   A64_MAX_REFERENCES   (A64_MAX_INSTRUCTIONS * 2)
@@ -454,7 +455,9 @@ extern "C" {
 #define __intval(p)                reinterpret_cast<intptr_t>(p)
 #define __uintval(p)               reinterpret_cast<uintptr_t>(p)
 #define __ptr(p)                   reinterpret_cast<void *>(p)
-#define __page_size                4096
+// CloneBox: static alignment must accommodate both page sizes, while system
+// calls must cover exactly the pages occupied by the requested byte range.
+#define __page_size                (static_cast<uintptr_t>(getpagesize()))
 #define __page_align(n)            __align_up(static_cast<uintptr_t>(n), __page_size)
 #define __ptr_align(x)             __ptr(__align_down(reinterpret_cast<uintptr_t>(x), __page_size))
 #define __align_up(x, n)           (((x) + ((n) - 1)) & ~((n) - 1))
@@ -464,12 +467,13 @@ extern "C" {
 #define __sync_cmpswap(p, v, n)    __sync_bool_compare_and_swap(p, v, n)
 #define __predict_true(exp)        __builtin_expect((exp) != 0, 1)
 #define __make_rwx(p, n)           ::mprotect(__ptr_align(p), \
-                                              __page_align(__uintval(p) + n) != __page_align(__uintval(p)) ? __page_align(n) + __page_size : __page_align(n), \
+                                              __page_align((__uintval(p) % __page_size) + (n)), \
                                               PROT_READ | PROT_WRITE | PROT_EXEC)
 
 //-------------------------------------------------------------------------
 
-static __attribute((aligned(__page_size))) uint32_t __insns_pool[A64_MAX_BACKUPS][A64_MAX_INSTRUCTIONS * 10];
+static __attribute((aligned(16384))) uint32_t __insns_pool[A64_MAX_BACKUPS][A64_MAX_INSTRUCTIONS * 10];
+static bool poolReady = false;
 
 //-------------------------------------------------------------------------
 
@@ -478,7 +482,7 @@ class A64HookInit
 public:
     A64HookInit()
     {
-        __make_rwx(__insns_pool, sizeof(__insns_pool));
+        poolReady = __make_rwx(__insns_pool, sizeof(__insns_pool)) == 0;
     }
 };
 static A64HookInit __init;
@@ -491,7 +495,7 @@ static uint32_t *FastAllocateTrampoline()
     static volatile int32_t __index = -1;
 
     int32_t i = __atomic_increase(&__index);
-    if (__predict_true(i >= 0 && i < __countof(__insns_pool))) {
+    if (__predict_true(poolReady && i >= 0 && i < __countof(__insns_pool))) {
         return __insns_pool[i];
     } //if
 

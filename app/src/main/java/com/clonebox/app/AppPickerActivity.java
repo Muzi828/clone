@@ -23,6 +23,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -51,8 +52,8 @@ import java.util.concurrent.Future;
 /** Explicitly opted-in, local launcher-app selection. It never installs or launches the chosen app. */
 public final class AppPickerActivity extends Activity {
     public static final String EXTRA_PACKAGE = "package";
-    private static final int INK = 0xff202125, MUTED = 0xff7b8190, BLUE = 0xff4269d0;
-    private static final int CARD = 0xfff3f5f9, YELLOW = 0xffffe9a8;
+    private static final int INK = 0xff202125, MUTED = 0xff7b8190, BLUE = Ui.BLUE;
+    private static final int CARD = 0xfff3f5f9;
     private final ExecutorService scanner = Executors.newSingleThreadExecutor();
     private final ExecutorService iconWorker = Executors.newFixedThreadPool(2);
     private final List<AppEntry> installed = new ArrayList<>(), visible = new ArrayList<>();
@@ -62,6 +63,7 @@ public final class AppPickerActivity extends Activity {
     };
     private Future<?> scanTask;
     private LinearLayout body, statePanel;
+    private ScrollView stateScroll;
     private FrameLayout resultArea;
     private TextView count;
     private EditText search;
@@ -115,12 +117,12 @@ public final class AppPickerActivity extends Activity {
     private void gap(LinearLayout parent, int height) { parent.addView(new View(this), new LinearLayout.LayoutParams(1, dp(height))); }
     private TextView link(String title, Runnable action) {
         TextView view = text(title, 14, BLUE, false); view.setGravity(Gravity.CENTER); view.setMinHeight(dp(48));
-        view.setPadding(dp(8), 0, dp(8), 0); view.setOnClickListener(clicked -> action.run()); return view;
+        view.setPadding(dp(8), 0, dp(8), 0); new Ui(this).press(view,0,16,action); return view;
     }
     private Button primary(String label, Runnable action) {
         Button button = new Button(this); button.setText(label); button.setAllCaps(false); button.setTextSize(16);
-        button.setTextColor(INK); button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setBackground(background(YELLOW, 16)); button.setMinHeight(dp(52));
+        button.setTextColor(Color.WHITE); button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setBackground(background(BLUE, 16)); button.setMinHeight(dp(52));
         button.setOnClickListener(clicked -> action.run()); return button;
     }
 
@@ -130,10 +132,12 @@ public final class AppPickerActivity extends Activity {
             generation++; loading = false; installed.clear(); visible.clear(); pendingIcons.clear(); icons.evictAll();
             if (scanTask != null) scanTask.cancel(true);
         }
-        LinearLayout root = column(); root.setBackgroundColor(Color.WHITE); root.setPadding(dp(20), dp(4), dp(20), dp(12));
+        LinearLayout root = column(); root.setBackgroundColor(Color.WHITE); root.setPadding(dp(16), dp(4), dp(16), dp(8));
+        root.setFocusableInTouchMode(true);
         LinearLayout toolbar = new LinearLayout(this); toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back = text("‹", 36, INK, false); back.setGravity(Gravity.CENTER); back.setContentDescription("返回");
-        toolbar.addView(back, new LinearLayout.LayoutParams(dp(44), dp(52))); back.setOnClickListener(view -> finish());
+        Ui ui=new Ui(this);
+        ImageView back=ui.icon(R.drawable.ui_back,INK,"返回"); ui.pad(back,14,14); ui.press(back,0,24,this::finish);
+        toolbar.addView(back, new LinearLayout.LayoutParams(dp(48), dp(52)));
         toolbar.addView(text("选择应用", 20, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
         TextView refresh = link("刷新", this::refresh); refresh.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE); toolbar.addView(refresh);
         root.addView(toolbar);
@@ -142,8 +146,7 @@ public final class AppPickerActivity extends Activity {
         if (!enabled) {
             ScrollView scroll = new ScrollView(this); scroll.addView(body);
             root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-            gap(body, 14); body.addView(text("给常用应用一个新空间", 25, INK, true)); gap(body, 7);
-            body.addView(text("选择手机中已安装的应用，创建独立分身", 13, MUTED, false)); gap(body, 22);
+            gap(body, 14);
             showAccessCard(); return;
         }
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -153,12 +156,21 @@ public final class AppPickerActivity extends Activity {
         search = new EditText(this); search.setTextSize(15); search.setSingleLine(); search.setHint("搜索应用名称或包名");
         search.setHintTextColor(MUTED); search.setTextColor(INK); search.setBackgroundColor(Color.TRANSPARENT);
         search.setPadding(dp(10), 0, 0, 0); search.setImeOptions(EditorInfo.IME_ACTION_SEARCH); search.setText(query);
+        search.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(128)});
+        search.setOnEditorActionListener((view,action,event)->{
+            if(action!=EditorInfo.IME_ACTION_SEARCH) return false;
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
+            search.clearFocus(); return true;
+        });
         searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(52), 1));
-        TextView clear = link("清除", () -> search.setText("")); clear.setContentDescription("清除搜索"); searchBox.addView(clear);
+        TextView clear = link("×", () -> search.setText("")); clear.setTextSize(24); clear.setContentDescription("清除搜索");
+        clear.setVisibility(query.isEmpty()?View.INVISIBLE:View.VISIBLE); searchBox.addView(clear,new LinearLayout.LayoutParams(dp(48),dp(48)));
         body.addView(searchBox);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { query = s.toString(); if (!loading) filter(); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                query=s.toString(); clear.setVisibility(query.isEmpty()?View.INVISIBLE:View.VISIBLE); if (!loading) filter();
+            }
             @Override public void afterTextChanged(Editable editable) { }
         });
         Switch systemApps = new Switch(this); systemApps.setText("包含已更新的系统应用"); systemApps.setTextSize(13);
@@ -169,30 +181,27 @@ public final class AppPickerActivity extends Activity {
         list = new ListView(this); list.setDivider(null); list.setSelector(android.R.color.transparent); list.setClipToPadding(false);
         adapter = new AppAdapter(); list.setAdapter(adapter); resultArea.addView(list, new FrameLayout.LayoutParams(-1, -1));
         statePanel = column(); statePanel.setPadding(dp(20), dp(28), dp(20), dp(24)); statePanel.setBackground(background(CARD, 20));
-        resultArea.addView(statePanel, new FrameLayout.LayoutParams(-1, -2));
-        TextView help = link("找不到应用？检查系统设置", this::openSettings); body.addView(help);
+        stateScroll=new ScrollView(this); stateScroll.addView(statePanel);
+        resultArea.addView(stateScroll, new FrameLayout.LayoutParams(-1, -1));
+        TextView help = link("找不到应用？", this::openSettings); body.addView(help);
         root.addOnLayoutChangeListener((v,l,t,r,b,oldL,oldT,oldR,oldB) -> {
             boolean compact = b-t < dp(385);
             help.setVisibility(compact ? View.GONE : View.VISIBLE);
             systemApps.setVisibility(compact ? View.GONE : View.VISIBLE);
             count.setVisibility(compact ? View.GONE : View.VISIBLE);
-            toolbar.setVisibility(compact && search.hasFocus() ? View.GONE : View.VISIBLE);
         });
-        if (installed.isEmpty()) showState("准备读取应用", "只显示本机可见、带启动入口的应用。", false, false);
+        if (installed.isEmpty()) showState("准备读取应用", "仅显示可以打开的应用。", false, false);
         else filter();
     }
 
     private void showAccessCard() {
         LinearLayout card = column(); card.setPadding(dp(24), dp(26), dp(24), dp(24)); card.setBackground(background(CARD, 22));
-        TextView emblem = text("应用", 16, INK, true); emblem.setGravity(Gravity.CENTER); emblem.setBackground(background(YELLOW, 17));
-        card.addView(emblem, new LinearLayout.LayoutParams(dp(64), dp(64))); gap(card, 22);
-        card.addView(text("先允许读取应用列表", 21, INK, true)); gap(card, 11);
-        card.addView(text("用于展示手机中可创建分身的应用。列表仅在本机读取，你可以随时在「权限设置」关闭。", 14, MUTED, false)); gap(card, 23);
+        card.addView(text("应用列表", 20, INK, true)); gap(card, 10);
+        card.addView(text("用于选择分身应用。列表仅在本机读取，可随时关闭。", 14, MUTED, false)); gap(card, 20);
         card.addView(primary("允许读取应用列表", () -> {
             AppAccess.setEnabled(this, true); buildScreen(true); refresh();
-        }), new LinearLayout.LayoutParams(-1, dp(54))); gap(card, 12);
-        card.addView(text("部分手机可能还有额外的系统限制，开启后仍可前往系统设置检查。", 12, MUTED, false));
-        body.addView(card); gap(body, 12); body.addView(link("暂不开启，返回", this::finish));
+        }), new LinearLayout.LayoutParams(-1, dp(50)));
+        body.addView(card);
     }
 
     private void refresh() {
@@ -214,7 +223,7 @@ public final class AppPickerActivity extends Activity {
                     if (Thread.currentThread().isInterrupted() || !AppAccess.isEnabled(this)) return;
                     if (resolved.activityInfo == null || !resolved.activityInfo.enabled) continue;
                     ApplicationInfo app = resolved.activityInfo.applicationInfo;
-                    if (app == null || !app.enabled || getPackageName().equals(app.packageName)) continue;
+                    if (app == null || !app.enabled || !CompatEngine.canClone(this, app.packageName)) continue;
                     boolean system = (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
                     boolean updated = (app.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
                     if (system && !updated) continue;
@@ -231,7 +240,7 @@ public final class AppPickerActivity extends Activity {
                     int result = names.compare(left.label, right.label);
                     return result != 0 ? result : left.info.packageName.compareTo(right.info.packageName);
                 });
-            } catch (SecurityException denied) { error = "系统限制了应用列表访问。请检查本应用的系统权限或隐私设置，然后返回刷新。"; }
+            } catch (SecurityException denied) { error = "系统限制了应用列表访问，请检查权限后刷新。"; }
             catch (RuntimeException unavailable) { error = "暂时无法读取应用列表，请稍后重试。也可以前往系统设置检查是否有限制。"; }
             final String problem = error;
             runOnUiThread(() -> {
@@ -253,23 +262,23 @@ public final class AppPickerActivity extends Activity {
             eligible++;
             if ((app.label + " " + app.info.packageName).toLowerCase(Locale.ROOT).contains(term)) visible.add(app);
         }
-        count.setText(term.isEmpty() ? eligible + " 个可选应用 · 跨越运力优先" : "找到 " + visible.size() + " 个应用");
+        count.setText((term.isEmpty()?eligible:visible.size())+" 个应用");
         adapter.notifyDataSetChanged();
         if (visible.isEmpty()) {
-            if (!term.isEmpty()) showState("没有匹配的应用", "换个名称或包名试试，也可以清除搜索查看全部。", false, false);
-            else showState("还没有可选应用", "先安装跨越运力等应用，再刷新列表。如果已安装却没有显示，可检查系统设置中的限制。", false, true);
-        } else { statePanel.setVisibility(View.GONE); list.setVisibility(View.VISIBLE); }
+            if (!term.isEmpty()) showState("没有匹配的应用", "换个名称或包名试试。", false, false);
+            else showState("暂无可选应用", "请检查应用列表权限。", false, true);
+        } else { stateScroll.setVisibility(View.GONE); list.setVisibility(View.VISIBLE); }
     }
 
     private void showState(String title, String description, boolean progress, boolean retry) {
-        list.setVisibility(View.GONE); statePanel.removeAllViews(); statePanel.setVisibility(View.VISIBLE);
+        list.setVisibility(View.GONE); statePanel.removeAllViews(); stateScroll.setVisibility(View.VISIBLE);
         if (progress) {
             ProgressBar spinner = new ProgressBar(this); LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(32), dp(32));
             params.bottomMargin = dp(18); statePanel.addView(spinner, params);
         }
         statePanel.addView(text(title, 20, INK, true)); gap(statePanel, 10);
         statePanel.addView(text(description, 14, MUTED, false));
-        if (retry) { gap(statePanel, 18); statePanel.addView(primary("重新读取", this::refresh)); statePanel.addView(link("打开系统设置", this::openSettings)); }
+        if (retry) { gap(statePanel, 18); statePanel.addView(primary("重新读取", this::refresh)); }
     }
 
     private void openSettings() {
@@ -332,7 +341,7 @@ public final class AppPickerActivity extends Activity {
                 card.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
                 row.name = text("", 17, INK, true); row.name.setSingleLine(); row.name.setEllipsize(android.text.TextUtils.TruncateAt.END); labels.addView(row.name);
                 row.pkg = text("", 11, MUTED, false); row.pkg.setSingleLine(); row.pkg.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE); labels.addView(row.pkg);
-                row.badge = text("优先显示", 11, 0xff90702a, false); labels.addView(row.badge);
+                row.badge = text("优先显示", 11, Ui.BLUE_INK, false); labels.addView(row.badge);
                 TextView arrow = text("›", 27, BLUE, false); arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); card.addView(arrow);
                 shell.setTag(row); recycled = shell;
             } else row = (AppRow) recycled.getTag();

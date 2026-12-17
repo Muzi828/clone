@@ -11,6 +11,7 @@ final class EngineBootstrap {
         VASettings.ENABLE_IO_REDIRECT=true;
         VASettings.ENABLE_SELECTED_PHOTOS=true;
         VASettings.ENABLE_INNER_SHORTCUT=false;
+        VASettings.RESERVE_USER_ZERO_FOR_TEMPLATES=true;
     }
     static void attachChild(Context base) throws Throwable {
         configure(base);

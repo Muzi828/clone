@@ -82,6 +82,23 @@ public class ServiceConnectionDelegate extends IServiceConnection.Stub {
         return DELEGATE_MAP.remove(conn.asBinder());
     }
 
+    /** Deliver only to the original local dispatcher. A private binding has no system session. */
+    public void localResult(ComponentName component, IBinder endpoint, boolean dead) {
+        if (DELEGATE_MAP.get(mConn.asBinder()) != this || !(mConn.asBinder() instanceof android.os.Binder)) return;
+        try {
+            if (IServiceConnectionO.connected != null) {
+                IServiceConnectionO.connected.call(mConn, component, endpoint, dead);
+            } else {
+                Class<?> session = Class.forName("android.app.IBinderSession");
+                IServiceConnection.class.getMethod("connected", ComponentName.class, IBinder.class,
+                        session, boolean.class).invoke(mConn, component, endpoint, null, dead);
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            if (com.lody.virtual.BuildConfig.DEBUG) Log.e("CloneBoxTest",
+                    "local binding result " + error.getClass().getSimpleName());
+        }
+    }
+
     @Override
     public void connected(ComponentName name, IBinder service) throws RemoteException {
         connected(name, service, false);

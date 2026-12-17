@@ -18,6 +18,11 @@ public final class ReleaseFeedTest {
         check(ReleaseFeed.Rules.compareTags("v0.1.0","v0.1.0-preview.999")>0);
         check(ReleaseFeed.Rules.compareTags("v0.2.0-preview.1","v0.1.99")>0);
         check(ReleaseFeed.Rules.compareTags("v1.0.0","v1.0.0")==0);
+        check(ReleaseFeed.Rules.compareTags("v0.1.07","v0.1.0-preview.6")>0);
+        check(ReleaseFeed.Rules.compareTags("v0.1.08","v0.1.07")>0);
+        check(ReleaseFeed.Rules.compareTags("v0.1.10","v0.1.08")>0);
+        check(!ReleaseFeed.Rules.validTag("v0.1.007"));
+        ReleaseFeed.Rules.validateBuild("v0.1.10","0.1.10","Muzi828/clone","refs/tags/v0.1.10",10);
         for(String bad:new String[]{"v01.1.0","0.1.0","v0.1.0-preview.01","v0.1.0-beta.1","v0.1.0/../x","v0.1.0-preview.9999999999","v0.1.0\n"})
             check(!ReleaseFeed.Rules.validTag(bad));
         String tag="v0.1.0-preview.2", base="https://github.com/Muzi828/clone/releases/download/"+tag+"/";

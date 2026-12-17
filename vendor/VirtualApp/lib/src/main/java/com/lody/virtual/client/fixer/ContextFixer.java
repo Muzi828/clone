@@ -5,7 +5,6 @@ import android.content.ContextWrapper;
 import android.os.Build;
 import android.os.DropBoxManager;
 
-import com.lody.virtual.client.VClientImpl;
 import com.lody.virtual.client.core.InvocationStubManager;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.hook.base.BinderInvocationStub;
@@ -73,7 +72,8 @@ public class ContextFixer {
         }
 
         if (ContextImpl.getAttributionSource != null) {
-            fixAttributionSource(ContextImpl.getAttributionSource.call(context), hostPkg, VClientImpl.get().getVUid());
+            // System services validate the package and UID together against the Binder caller.
+            fixAttributionSource(ContextImpl.getAttributionSource.call(context), hostPkg, VirtualCore.get().myUid());
         }
     }
 

@@ -37,6 +37,7 @@ import com.lody.virtual.client.ipc.VNotificationManager;
 import com.lody.virtual.client.stub.VASettings;
 import com.lody.virtual.helper.collection.ArrayMap;
 import com.lody.virtual.helper.collection.SparseArray;
+import com.lody.virtual.client.PrivateBindings;
 import com.lody.virtual.helper.compat.ActivityManagerCompat;
 import com.lody.virtual.helper.compat.ApplicationThreadCompat;
 import com.lody.virtual.helper.compat.BundleCompat;
@@ -68,7 +69,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import mirror.android.app.IServiceConnectionO;
 
-import static android.os.Process.killProcess;
 import static com.lody.virtual.os.VUserHandle.getUserId;
 
 /**
@@ -177,7 +177,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
 
     @Override
     public int getSystemPid() {
-        return VirtualCore.get().myUid();
+        return android.os.Process.myPid();
     }
 
     @Override
@@ -312,12 +312,25 @@ public class VActivityManagerService extends IActivityManager.Stub {
         }
     }
 
+    private boolean ownsService(ServiceInfo info, int userId) {
+        ProcessRecord owner = findProcessLocked(Binder.getCallingPid());
+        return owner != null && owner.userId == userId && owner.info.packageName.equals(info.packageName);
+    }
+
     private ComponentName startServiceCommon(Intent service,
                                              boolean scheduleServiceArgs, int userId) {
         ServiceInfo serviceInfo = resolveServiceInfo(service, userId);
         if (serviceInfo == null) {
             return null;
         }
+        boolean privateBinding = PrivateBindings.supported(serviceInfo);
+        if (Build.VERSION.SDK_INT >= 36 && !privateBinding) {
+            if (com.lody.virtual.BuildConfig.DEBUG) android.util.Log.i("CloneBoxTest",
+                    "unsupported service permission="+(serviceInfo.permission!=null)
+                    +" foreground="+(serviceInfo.getForegroundServiceType()!=0));
+            return null;
+        }
+        if (privateBinding && !ownsService(serviceInfo, userId)) return null;
         ProcessRecord targetApp = startProcessIfNeedLocked(ComponentUtils.getProcessName(serviceInfo),
                 userId,
                 serviceInfo.packageName);
@@ -334,16 +347,29 @@ public class VActivityManagerService extends IActivityManager.Stub {
             r.activeSince = SystemClock.elapsedRealtime();
             r.process = targetApp;
             r.serviceInfo = serviceInfo;
-            try {
-                IApplicationThreadCompat.scheduleCreateService(appThread, r, r.serviceInfo, 0);
-            } catch (RemoteException e) {
-                e.printStackTrace();
+            r.privateBinding = privateBinding;
+            if (!privateBinding) {
+                try {
+                    IApplicationThreadCompat.scheduleCreateService(appThread, r, r.serviceInfo, 0);
+                } catch (RemoteException e) {
+                    return null;
+                }
             }
             addRecord(r);
         }
         r.lastActivityTime = SystemClock.uptimeMillis();
         if (scheduleServiceArgs) {
             r.startId++;
+            if (r.privateBinding) {
+                service.setComponent(ComponentUtils.toComponentName(r.serviceInfo));
+                try {
+                    r.process.client.scheduleBinding(PrivateBindings.START,r,r.serviceInfo,service,r.startId);
+                } catch (RemoteException | RuntimeException unavailable) {
+                    if (--r.startId == 0 && r.getConnectionCount() == 0) mHistory.remove(r);
+                    return null;
+                }
+                return service.getComponent();
+            }
             boolean taskRemoved = serviceInfo.applicationInfo != null
                     && serviceInfo.applicationInfo.targetSdkVersion < Build.VERSION_CODES.ECLAIR;
             try {
@@ -384,9 +410,29 @@ public class VActivityManagerService extends IActivityManager.Stub {
         }
     }
 
+    private static void scheduleUnbind(ServiceRecord record, Intent intent) throws RemoteException {
+        if (record.privateBinding) {
+            record.process.client.scheduleBinding(PrivateBindings.UNBIND, record, record.serviceInfo, intent, 0);
+        } else {
+            IApplicationThreadCompat.scheduleUnbindService(record.process.appThread, record, intent);
+        }
+    }
+
+    private static void scheduleStop(ServiceRecord record) throws RemoteException {
+        if (record.privateBinding) {
+            record.process.client.scheduleBinding(PrivateBindings.DESTROY, record, record.serviceInfo, null, 0);
+        } else {
+            IApplicationThreadCompat.scheduleStopService(record.process.appThread, record);
+        }
+    }
+
     private void stopServiceCommon(ServiceRecord r, ComponentName className) {
         for (ServiceRecord.IntentBindRecord bindRecord : r.bindings) {
             for (IServiceConnection connection : bindRecord.connections) {
+                if (r.privateBinding) {
+                    connectService(connection,className,bindRecord,true);
+                    continue;
+                }
                 // Report to all of the connections that the service is no longer
                 // available.
                 try {
@@ -400,13 +446,13 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 }
             }
             try {
-                IApplicationThreadCompat.scheduleUnbindService(r.process.appThread, r, bindRecord.intent);
+                scheduleUnbind(r, bindRecord.intent);
             } catch (RemoteException e) {
                 e.printStackTrace();
             }
         }
         try {
-            IApplicationThreadCompat.scheduleStopService(r.process.appThread, r);
+            scheduleStop(r);
         } catch (RemoteException e) {
             e.printStackTrace();
         }
@@ -423,6 +469,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 return 0;
             }
             ServiceRecord r = findRecordLocked(userId, serviceInfo);
+            if (PrivateBindings.supported(serviceInfo) && !ownsService(serviceInfo, userId)) return 0;
             boolean firstLaunch = r == null;
             if (firstLaunch) {
                 if ((flags & Context.BIND_AUTO_CREATE) != 0) {
@@ -434,6 +481,33 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 return 0;
             }
             ServiceRecord.IntentBindRecord boundRecord = r.peekBinding(service);
+            if (r.privateBinding) {
+                ProcessRecord owner = findProcessLocked(Binder.getCallingPid());
+                if (owner == null || owner.userId != userId
+                        || !owner.info.packageName.equals(r.serviceInfo.packageName)) return 0;
+                service.setComponent(ComponentUtils.toComponentName(r.serviceInfo));
+                boolean active = boundRecord != null && !boundRecord.connections.isEmpty();
+                r.addToBoundIntent(service,connection);
+                r.peekBinding(service).localClients.put(connection.asBinder(),owner.client);
+                try {
+                    if (boundRecord != null && boundRecord.binder != null && boundRecord.binder.pingBinder()) {
+                        if (!active && boundRecord.doRebind) {
+                            r.process.client.scheduleBinding(PrivateBindings.REBIND,r,r.serviceInfo,service,0);
+                            boundRecord.doRebind=false;
+                        }
+                        connectService(connection, service.getComponent(), boundRecord, false);
+                    } else if (!active) {
+                        r.process.client.scheduleBinding(PrivateBindings.BIND,r,r.serviceInfo,service,0);
+                    }
+                    r.lastActivityTime = SystemClock.uptimeMillis();
+                    return 1;
+                } catch (RemoteException | RuntimeException failure) {
+                    ServiceRecord.IntentBindRecord added=r.peekBinding(service);
+                    if (added!=null) added.removeConnection(connection);
+                    if (r.getConnectionCount()==0) mHistory.remove(r);
+                    return 0;
+                }
+            }
 
             if (boundRecord != null && boundRecord.binder != null && boundRecord.binder.pingBinder()) {
                 if (boundRecord.doRebind) {
@@ -472,8 +546,9 @@ public class VActivityManagerService extends IActivityManager.Stub {
                     continue;
                 }
                 bindRecord.removeConnection(connection);
+                if (r.privateBinding && !bindRecord.connections.isEmpty()) continue;
                 try {
-                    IApplicationThreadCompat.scheduleUnbindService(r.process.appThread, r, bindRecord.intent);
+                    scheduleUnbind(r, bindRecord.intent);
                 } catch (RemoteException e) {
                     e.printStackTrace();
                 }
@@ -481,11 +556,11 @@ public class VActivityManagerService extends IActivityManager.Stub {
 
             if (r.startId <= 0 && r.getConnectionCount() <= 0) {
                 try {
-                    IApplicationThreadCompat.scheduleStopService(r.process.appThread, r);
+                    scheduleStop(r);
                 } catch (RemoteException e) {
                     e.printStackTrace();
                 }
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+                if (r.privateBinding || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
                     mHistory.remove(r);
                 }
             }
@@ -549,6 +624,8 @@ public class VActivityManagerService extends IActivityManager.Stub {
         synchronized (this) {
             ServiceRecord r = (ServiceRecord) token;
             if (r != null) {
+                if (r.privateBinding && (r.process.pid != Binder.getCallingPid()
+                        || r.process.userId != userId || !mHistory.contains(r))) return;
                 ServiceRecord.IntentBindRecord boundRecord = r.peekBinding(intent);
                 if (boundRecord != null) {
                     boundRecord.binder = service;
@@ -563,10 +640,15 @@ public class VActivityManagerService extends IActivityManager.Stub {
 
     private void connectService(IServiceConnection conn, ComponentName component, ServiceRecord.IntentBindRecord r,boolean dead) {
         try {
+            IVClient local = r.localClients.get(conn.asBinder());
+            if (local != null) {
+                local.bindingResult(conn.asBinder(),component,dead ? null : r.binder,dead);
+                return;
+            }
             BinderDelegateService delegateService = new BinderDelegateService(component, r.binder);
-            if (Build.VERSION.SDK_INT >= 26) {
+            if (IServiceConnectionO.connected != null) {
                 IServiceConnectionO.connected.call(conn, component, delegateService, dead);
-            } else {
+            } else if (Build.VERSION.SDK_INT < 26) {
                 conn.connected(component, delegateService);
             }
         } catch (RemoteException e) {
@@ -659,7 +741,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 String stubProcessName = getProcessName(callingPid);
                 int vpid = parseVPid(stubProcessName);
                 if (vpid != -1) {
-                    performStartProcessLocked(uid, vpid, appInfo, processName);
+                    performStartProcessLocked(uid, vpid, appInfo, processName, false);
                 }
             }
         }
@@ -688,11 +770,20 @@ public class VActivityManagerService extends IActivityManager.Stub {
     }
 
 
-    private void attachClient(int pid, final IBinder clientBinder) {
+    private static void stopChild(int pid, String reason) {
+        if (pid <= 0) return;
+        if (com.lody.virtual.BuildConfig.DEBUG) {
+            android.util.Log.i("CloneBoxTest", "server stop pid=" + pid + " reason=" + reason);
+        }
+        android.os.Process.killProcess(pid);
+    }
+
+    private boolean attachClient(int pid, final IBinder clientBinder, ProcessRecord expected) {
+        if (pid <= 0) return false;
         final IVClient client = IVClient.Stub.asInterface(clientBinder);
         if (client == null) {
-            killProcess(pid);
-            return;
+            stopChild(pid, "no-client");
+            return false;
         }
         IInterface thread = null;
         try {
@@ -701,8 +792,8 @@ public class VActivityManagerService extends IActivityManager.Stub {
             // process has dead
         }
         if (thread == null) {
-            killProcess(pid);
-            return;
+            stopChild(pid, "no-thread");
+            return false;
         }
         ProcessRecord app = null;
         try {
@@ -713,9 +804,8 @@ public class VActivityManagerService extends IActivityManager.Stub {
         } catch (RemoteException e) {
             // process has dead
         }
-        if (app == null) {
-            killProcess(pid);
-            return;
+        if (app != expected) {
+            return false;
         }
         try {
             final ProcessRecord record = app;
@@ -727,27 +817,38 @@ public class VActivityManagerService extends IActivityManager.Stub {
                 }
             }, 0);
         } catch (RemoteException e) {
-            e.printStackTrace();
+            return false;
         }
         app.client = client;
         app.appThread = thread;
         app.pid = pid;
-        synchronized (mProcessNames) {
+        synchronized (mPidsSelfLocked) {
+            if (!clientBinder.isBinderAlive()) return false;
             mProcessNames.put(app.processName, app.vuid, app);
             mPidsSelfLocked.put(app.pid, app);
         }
+        return true;
     }
 
     private void onProcessDead(ProcessRecord record) {
-        mProcessNames.remove(record.processName, record.vuid);
-        mPidsSelfLocked.remove(record.pid);
-        processDead(record);
+        // A late binder callback must not unregister a replacement process.
+        boolean removed;
+        synchronized (mPidsSelfLocked) {
+            if (mProcessNames.get(record.processName, record.vuid) == record) {
+                mProcessNames.remove(record.processName, record.vuid);
+            }
+            removed = mPidsSelfLocked.get(record.pid) == record;
+            if (removed) mPidsSelfLocked.remove(record.pid);
+        }
+        if (removed) processDead(record);
         record.lock.open();
     }
 
     @Override
     public int getFreeStubCount() {
-        return VASettings.STUB_COUNT - mPidsSelfLocked.size();
+        synchronized (mPidsSelfLocked) {
+            return VASettings.STUB_COUNT - mPidsSelfLocked.size();
+        }
     }
 
     @Override
@@ -759,10 +860,9 @@ public class VActivityManagerService extends IActivityManager.Stub {
     }
 
     ProcessRecord startProcessIfNeedLocked(String processName, int userId, String packageName) {
-        if (VActivityManagerService.get().getFreeStubCount() < 3) {
-            // run GC
-            killAllApps();
-        }
+        // In CloneBox user 0 holds templates only. Upstream boot broadcasts for
+        // templates must not spin up unrelated apps with no per-clone settings.
+        if (VASettings.RESERVE_USER_ZERO_FOR_TEMPLATES && userId == 0) return null;
         PackageSetting ps = PackageCacheManager.getSetting(packageName);
         ApplicationInfo info = VPackageManagerService.get().getApplicationInfo(packageName, 0, userId);
         if (ps == null || info == null) {
@@ -774,15 +874,19 @@ public class VActivityManagerService extends IActivityManager.Stub {
             VAppManagerService.get().savePersistenceData();
         }
         int uid = VUserHandle.getUid(userId, ps.appId);
-        ProcessRecord app = mProcessNames.get(processName, uid);
+        ProcessRecord app = findProcessLocked(processName, uid);
         if (app != null && app.client.asBinder().pingBinder()) {
             return app;
         }
-        int vpid = queryFreeStubProcessLocked();
+        // When full, fail this launch without stopping unrelated clones.
+        int vpid;
+        synchronized (mPidsSelfLocked) {
+            vpid = queryFreeStubProcessLocked(0);
+        }
         if (vpid == -1) {
             return null;
         }
-        app = performStartProcessLocked(uid, vpid, info, processName);
+        app = performStartProcessLocked(uid, vpid, info, processName, true);
         if (app != null) {
             app.pkgList.add(info.packageName);
         }
@@ -792,7 +896,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
     private void sendFirstLaunchBroadcast(PackageSetting ps, int userId) {
         Intent intent = new Intent(Intent.ACTION_PACKAGE_FIRST_LAUNCH, Uri.fromParts("package", ps.packageName, null));
         intent.setPackage(ps.packageName);
-        intent.putExtra(Intent.EXTRA_UID, VUserHandle.getUid(ps.appId, userId));
+        intent.putExtra(Intent.EXTRA_UID, VUserHandle.getUid(userId, ps.appId));
         intent.putExtra("android.intent.extra.user_handle", userId);
         sendBroadcastAsUser(intent, null);
     }
@@ -809,7 +913,8 @@ public class VActivityManagerService extends IActivityManager.Stub {
         return Process.myUid();
     }
 
-    private ProcessRecord performStartProcessLocked(int vuid, int vpid, ApplicationInfo info, String processName) {
+    private ProcessRecord performStartProcessLocked(int vuid, int vpid, ApplicationInfo info, String processName,
+                                                   boolean allowAnotherSlot) {
         ProcessRecord app = new ProcessRecord(info, processName, vuid, vpid);
         Bundle extras = new Bundle();
         BundleCompat.putBinder(extras, "_VA_|_binder_", app);
@@ -820,14 +925,21 @@ public class VActivityManagerService extends IActivityManager.Stub {
         if (res == null) {
             return null;
         }
+        if (res.getBoolean("_VA_|_occupied_")) {
+            if (!allowAnotherSlot) return null;
+            int next;
+            synchronized (mPidsSelfLocked) {
+                next = queryFreeStubProcessLocked(vpid + 1);
+            }
+            return next < 0 ? null : performStartProcessLocked(vuid, next, info, processName, true);
+        }
         int pid = res.getInt("_VA_|_pid_");
         IBinder clientBinder = BundleCompat.getBinder(res, "_VA_|_client_");
-        attachClient(pid, clientBinder);
-        return app;
+        return attachClient(pid, clientBinder, app) ? app : null;
     }
 
-    private int queryFreeStubProcessLocked() {
-        for (int vpid = 0; vpid < VASettings.STUB_COUNT; vpid++) {
+    private int queryFreeStubProcessLocked(int start) {
+        for (int vpid = start; vpid < VASettings.STUB_COUNT; vpid++) {
             int N = mPidsSelfLocked.size();
             boolean using = false;
             while (N-- > 0) {
@@ -884,14 +996,14 @@ public class VActivityManagerService extends IActivityManager.Stub {
         synchronized (mPidsSelfLocked) {
             for (int i = 0; i < mPidsSelfLocked.size(); i++) {
                 ProcessRecord r = mPidsSelfLocked.valueAt(i);
-                killProcess(r.pid);
+                stopChild(r.pid, "all");
             }
         }
     }
 
     @Override
     public void killAppByPkg(final String pkg, int userId) {
-        synchronized (mProcessNames) {
+        synchronized (mPidsSelfLocked) {
             ArrayMap<String, SparseArray<ProcessRecord>> map = mProcessNames.getMap();
             int N = map.size();
             while (N-- > 0) {
@@ -904,7 +1016,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
                         }
                     }
                     if (r.pkgList.contains(pkg)) {
-                        killProcess(r.pid);
+                        stopChild(r.pid, "package");
                     }
                 }
             }
@@ -929,10 +1041,10 @@ public class VActivityManagerService extends IActivityManager.Stub {
 
     @Override
     public void killApplicationProcess(final String processName, int uid) {
-        synchronized (mProcessNames) {
+        synchronized (mPidsSelfLocked) {
             ProcessRecord r = mProcessNames.get(processName, uid);
             if (r != null) {
-                killProcess(r.pid);
+                stopChild(r.pid, "process");
             }
         }
     }
@@ -986,16 +1098,20 @@ public class VActivityManagerService extends IActivityManager.Stub {
      * @param pid pid
      */
     public ProcessRecord findProcessLocked(int pid) {
-        return mPidsSelfLocked.get(pid);
+        synchronized (mPidsSelfLocked) {
+            return mPidsSelfLocked.get(pid);
+        }
     }
 
     /**
-     * Should guard by {@link VActivityManagerService#mProcessNames}
+     * Both indexes share {@link VActivityManagerService#mPidsSelfLocked}.
      *
      * @param uid vuid
      */
     public ProcessRecord findProcessLocked(String processName, int uid) {
-        return mProcessNames.get(processName, uid);
+        synchronized (mPidsSelfLocked) {
+            return mProcessNames.get(processName, uid);
+        }
     }
 
     public int stopUser(int userHandle, IStopUserCallback.Stub stub) {
@@ -1004,7 +1120,7 @@ public class VActivityManagerService extends IActivityManager.Stub {
             while (N-- > 0) {
                 ProcessRecord r = mPidsSelfLocked.valueAt(N);
                 if (r.userId == userHandle) {
-                    killProcess(r.pid);
+                    stopChild(r.pid, "user");
                 }
             }
         }

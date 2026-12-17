@@ -1,3 +1,4 @@
+// CloneBox: use platform archive signatures and per-user package/component metadata.
 package com.lody.virtual.server.pm.parser;
 
 import android.content.pm.ActivityInfo;
@@ -24,6 +25,7 @@ import com.lody.virtual.client.fixer.ComponentFixer;
 import com.lody.virtual.helper.collection.ArrayMap;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.compat.PackageParserCompat;
+import com.lody.virtual.helper.compat.PlatformLoad;
 import com.lody.virtual.helper.utils.FileUtils;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VEnvironment;
@@ -50,52 +52,15 @@ public class PackageParserEx {
 
     private static final ArrayMap<String, String[]> sSharedLibCache = new ArrayMap<>();
 
-    private static final String FAKE_SIG = "308203553082023da0030201020204378edaaa300d06092a864886f70d01010b0500305a310d300b0603550406130466616b65310d300b0603550408130466616b65310d300b0603550407130466616b65310d300b060355040a130466616b65310d300b060355040b130466616b65310d300b0603550403130466616b653020170d3138303533303034343434385a180f32313237313230353034343434385a305a310d300b0603550406130466616b65310d300b0603550408130466616b65310d300b0603550407130466616b65310d300b060355040a130466616b65310d300b060355040b130466616b65310d300b0603550403130466616b6530820122300d06092a864886f70d01010105000382010f003082010a0282010100b766ff6afd8a53edd4cee4985bc90e0c515157b5e9f731818961f7250d0d1ac7c7fb80eb5aeb8c28478732e8ff38cff574bfa0eba8039f73af1532f939c4ef9684719efbaba2dd3c583a20907c1c55248a63098c6da23dcfc877763d5fe6061dddd399cf2f49e3250e23f9e687a4d182bcd0662179ba4c9983448e34b4c83e5abbf4f87e87add9157c75fd40de3416744507a3517915f35b6fcad78766e8e1879df8ab823a6ffa335e4790f6e29c87393732025b63ce3a38e42cb0d48cdceb902f191d7d45823db9a0678895e8bfc59b2af7526ca4c2dc3dbe7e70c7c840e666b9629d36e5ddf1d9a80c37f1ab1bc1fb30432914008fbde95d5d3db7853565510203010001a321301f301d0603551d0e04160414d8513e1ae21c64e9ebeee3507e24ea375eef958e300d06092a864886f70d01010b0500038201010088bf20b36428558359536dddcfff16fe233656a92364cb544d8acc43b0859f880a8da339dd430616085edf035e4e6e6dd2281ceb14adde2f05e9ac58d547a09083eece0c6d405289cb7918f85754ee545eefe35e30c103cad617905e94eb4fb68e6920a60d30577855f9feb6e3a664856f74aa9f824aa7d4a3adf85e162c67b9a4261e3185f038ead96112ae3e574d280425e90567352fb82bc9173302122025eaecfabd94d0f9be69a85c415f7cf7759c9651734300952027b316c37aaa1b2418865a3fc7b6bd1072c92ccaacdaa1cf9586d9b8310ceee066ce68859107dfc45ccce729ad9e75b53b584fa37dcd64da8673b1279c6c5861ed3792deac156c8a";
-
     public static VPackage parsePackage(File packageFile) throws Throwable {
         PackageParser parser = PackageParserCompat.createParser(packageFile);
-        PackageParser.Package p = PackageParserCompat.parsePackage(parser, packageFile, 0);
-        if (p.requestedPermissions.contains("android.permission.FAKE_PACKAGE_SIGNATURE")
-                && p.mAppMetaData != null
-                && p.mAppMetaData.containsKey("fake-signature")) {
-            String sig = p.mAppMetaData.getString("fake-signature");
-            buildSignature(p, new Signature[]{new Signature(sig)});
-            VLog.d(TAG, "Using fake-signature feature on : " + p.packageName);
-        } else {
-            try {
-                PackageParserCompat.collectCertificates(parser, p, PackageParser.PARSE_IS_SYSTEM);
-            } catch (Throwable e) {
-                VLog.e(TAG, "collectCertificates failed", e);
-                // On Android 14+, collectCertificates may fail due to internal API changes.
-                // Fall back to fake signature to allow installation.
-                VLog.w(TAG, "Using fake signature as fallback: " + p.packageName);
-                buildSignature(p, new Signature[]{new Signature(FAKE_SIG)});
-            }
-        }
-        return buildPackageCache(p);
-    }
-
-    private static void buildSignature(PackageParser.Package p, Signature[] signatures) {
-        if (Build.VERSION.SDK_INT < 28) {
-            p.mSignatures = signatures;
-        } else {
-            try {
-                Object signingDetails = null;
-                if (mirror.android.content.pm.PackageParser.Package.mSigningDetails != null) {
-                    signingDetails = mirror.android.content.pm.PackageParser.Package.mSigningDetails.get(p);
-                }
-                if (signingDetails != null) {
-                    if (mirror.android.content.pm.PackageParser.SigningDetails.pastSigningCertificates != null) {
-                        mirror.android.content.pm.PackageParser.SigningDetails.pastSigningCertificates.set(signingDetails, signatures);
-                    }
-                    if (mirror.android.content.pm.PackageParser.SigningDetails.signatures != null) {
-                        mirror.android.content.pm.PackageParser.SigningDetails.signatures.set(signingDetails, signatures);
-                    }
-                }
-            } catch (Throwable e) {
-                VLog.w(TAG, "buildSignature: failed to set signing details via mirror", e);
-            }
-        }
+        PackageParser.Package parsed = PackageParserCompat.parsePackage(parser, packageFile, 0);
+        PackageInfo archive = PlatformLoad.readArchive(packageFile, parsed.packageName);
+        if (archive == null) throw new IOException("Could not read APK signing certificates");
+        VPackage cache = buildPackageCache(parsed);
+        cache.mSignatures = archive.signatures.clone();
+        if (Build.VERSION.SDK_INT >= 28) cache.signingInfo = archive.signingInfo;
+        return cache;
     }
 
     public static VPackage readPackageCache(String packageName) {
@@ -220,68 +185,6 @@ public class PackageParserEx {
             }
         }
         cache.applicationInfo = p.applicationInfo;
-        if (Build.VERSION.SDK_INT < 28) {
-            cache.mSignatures = p.mSignatures;
-        } else {
-            try {
-                Object signingDetails = null;
-                if (mirror.android.content.pm.PackageParser.Package.mSigningDetails != null) {
-                    signingDetails = mirror.android.content.pm.PackageParser.Package.mSigningDetails.get(p);
-                }
-                if (signingDetails != null) {
-                    // Extract signatures from SigningDetails
-                    boolean hasPastCerts = false;
-                    if (mirror.android.content.pm.PackageParser.SigningDetails.hasPastSigningCertificates != null) {
-                        hasPastCerts = Boolean.TRUE.equals(
-                                mirror.android.content.pm.PackageParser.SigningDetails.hasPastSigningCertificates.call(signingDetails));
-                    }
-                    if (hasPastCerts && mirror.android.content.pm.PackageParser.SigningDetails.pastSigningCertificates != null) {
-                        Signature[] pastSigs = mirror.android.content.pm.PackageParser.SigningDetails.pastSigningCertificates.get(signingDetails);
-                        if (pastSigs != null && pastSigs.length > 0) {
-                            cache.mSignatures = new Signature[]{pastSigs[0]};
-                        }
-                    } else {
-                        boolean hasSigs = false;
-                        if (mirror.android.content.pm.PackageParser.SigningDetails.hasSignatures != null) {
-                            hasSigs = Boolean.TRUE.equals(
-                                    mirror.android.content.pm.PackageParser.SigningDetails.hasSignatures.call(signingDetails));
-                        }
-                        if (hasSigs && mirror.android.content.pm.PackageParser.SigningDetails.signatures != null) {
-                            Signature[] signatures = mirror.android.content.pm.PackageParser.SigningDetails.signatures.get(signingDetails);
-                            if (signatures != null && signatures.length > 0) {
-                                cache.mSignatures = new Signature[signatures.length];
-                                System.arraycopy(signatures, 0, cache.mSignatures, 0, signatures.length);
-                            }
-                        }
-                    }
-                    // Create SigningInfo - ctor may be null on Android 14+ where PackageParser$SigningDetails changed
-                    if (mirror.android.content.pm.PackageParser.SigningInfo.ctor != null) {
-                        cache.signingInfo = mirror.android.content.pm.PackageParser.SigningInfo.ctor.newInstance(signingDetails);
-                    } else {
-                        // Try direct reflection: find a SigningInfo constructor that accepts signingDetails
-                        try {
-                            java.lang.reflect.Constructor<?>[] ctors = android.content.pm.SigningInfo.class.getDeclaredConstructors();
-                            for (java.lang.reflect.Constructor<?> c : ctors) {
-                                Class<?>[] params = c.getParameterTypes();
-                                if (params.length == 1 && params[0].isInstance(signingDetails)) {
-                                    c.setAccessible(true);
-                                    cache.signingInfo = (android.content.pm.SigningInfo) c.newInstance(signingDetails);
-                                    break;
-                                }
-                            }
-                        } catch (Exception ignored) {
-                            VLog.w(TAG, "Could not create SigningInfo via reflection");
-                        }
-                    }
-                }
-            } catch (Throwable e) {
-                VLog.w(TAG, "buildPackageCache: signing info extraction failed", e);
-            }
-            // Ensure mSignatures is set even if mirror extraction failed
-            if (cache.mSignatures == null) {
-                cache.mSignatures = new Signature[]{new Signature(FAKE_SIG)};
-            }
-        }
         cache.mAppMetaData = p.mAppMetaData;
         cache.packageName = p.packageName;
         cache.mPreferredOrder = p.mPreferredOrder;
@@ -324,8 +227,6 @@ public class PackageParserEx {
             ai.splitSourceDirs = ps.splitCodePaths;
             ai.splitPublicSourceDirs = ps.splitCodePaths;
 
-            ApplicationInfoL.scanSourceDir.set(ai, ai.dataDir);
-            ApplicationInfoL.scanPublicSourceDir.set(ai, ai.dataDir);
             String hostPrimaryCpuAbi = ApplicationInfoL.primaryCpuAbi.get(VirtualCore.get().getContext().getApplicationInfo());
             ApplicationInfoL.primaryCpuAbi.set(ai, hostPrimaryCpuAbi);
         }
@@ -345,14 +246,21 @@ public class PackageParserEx {
             }
             ai.sharedLibraryFiles = sharedLibraryFiles;
         }
+        PackageInfo installed = PlatformLoad.apply(ai, ps.packageName);
+        // The hidden PackageParser signing fields differ across Android releases.
+        // Only use framework metadata for code verified byte-for-byte by PlatformLoad.
+        if (installed != null && installed.signatures != null && installed.signatures.length > 0) {
+            p.mSignatures = installed.signatures.clone();
+            if (Build.VERSION.SDK_INT >= 28) p.signingInfo = installed.signingInfo;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            ApplicationInfoL.scanSourceDir.set(ai, new File(ai.sourceDir).getParent());
+            ApplicationInfoL.scanPublicSourceDir.set(ai, new File(ai.publicSourceDir).getParent());
+        }
     }
 
     private static void initApplicationAsUser(ApplicationInfo ai, int userId) {
         ai.dataDir = VEnvironment.getDataUserPackageDirectory(userId, ai.packageName).getPath();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            ApplicationInfoL.scanSourceDir.set(ai, ai.dataDir);
-            ApplicationInfoL.scanPublicSourceDir.set(ai, ai.dataDir);
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             if(Build.VERSION.SDK_INT < 26) {
                 ApplicationInfoN.deviceEncryptedDataDir.set(ai, ai.dataDir);
@@ -416,7 +324,7 @@ public class PackageParserEx {
         pi.applicationInfo = generateApplicationInfo(p, flags, state, userId);
         pi.firstInstallTime = firstInstallTime;
         pi.lastUpdateTime = lastUpdateTime;
-        if (p.requestedPermissions != null && !p.requestedPermissions.isEmpty()) {
+        if ((flags & PackageManager.GET_PERMISSIONS) != 0 && p.requestedPermissions != null && !p.requestedPermissions.isEmpty()) {
             String[] requestedPermissions = new String[p.requestedPermissions.size()];
             p.requestedPermissions.toArray(requestedPermissions);
             pi.requestedPermissions = requestedPermissions;
@@ -437,52 +345,36 @@ public class PackageParserEx {
             }
         }
         if ((flags & PackageManager.GET_ACTIVITIES) != 0) {
-            final int N = p.activities.size();
-            if (N > 0) {
-                int num = 0;
-                final ActivityInfo[] res = new ActivityInfo[N];
-                for (int i = 0; i < N; i++) {
-                    final VPackage.ActivityComponent a = p.activities.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
-                }
-                pi.activities = res;
+            ArrayList<ActivityInfo> result = new ArrayList<>(p.activities.size());
+            for (VPackage.ActivityComponent item : p.activities) {
+                if (!matchesComponent(item.info, flags)) continue;
+                result.add(copyActivity(item, flags, pi.applicationInfo));
             }
+            if (!result.isEmpty()) pi.activities = result.toArray(new ActivityInfo[result.size()]);
         }
         if ((flags & PackageManager.GET_RECEIVERS) != 0) {
-            final int N = p.receivers.size();
-            if (N > 0) {
-                int num = 0;
-                final ActivityInfo[] res = new ActivityInfo[N];
-                for (int i = 0; i < N; i++) {
-                    final VPackage.ActivityComponent a = p.receivers.get(i);
-                    res[num++] = generateActivityInfo(a, flags, state, userId);
-                }
-                pi.receivers = res;
+            ArrayList<ActivityInfo> result = new ArrayList<>(p.receivers.size());
+            for (VPackage.ActivityComponent item : p.receivers) {
+                if (!matchesComponent(item.info, flags)) continue;
+                result.add(copyActivity(item, flags, pi.applicationInfo));
             }
+            if (!result.isEmpty()) pi.receivers = result.toArray(new ActivityInfo[result.size()]);
         }
         if ((flags & PackageManager.GET_SERVICES) != 0) {
-            final int N = p.services.size();
-            if (N > 0) {
-                int num = 0;
-                final ServiceInfo[] res = new ServiceInfo[N];
-                for (int i = 0; i < N; i++) {
-                    final VPackage.ServiceComponent s = p.services.get(i);
-                    res[num++] = generateServiceInfo(s, flags, state, userId);
-                }
-                pi.services = res;
+            ArrayList<ServiceInfo> result = new ArrayList<>(p.services.size());
+            for (VPackage.ServiceComponent item : p.services) {
+                if (!matchesComponent(item.info, flags)) continue;
+                result.add(copyService(item, flags, pi.applicationInfo));
             }
+            if (!result.isEmpty()) pi.services = result.toArray(new ServiceInfo[result.size()]);
         }
         if ((flags & PackageManager.GET_PROVIDERS) != 0) {
-            final int N = p.providers.size();
-            if (N > 0) {
-                int num = 0;
-                final ProviderInfo[] res = new ProviderInfo[N];
-                for (int i = 0; i < N; i++) {
-                    final VPackage.ProviderComponent pr = p.providers.get(i);
-                    res[num++] = generateProviderInfo(pr, flags, state, userId);
-                }
-                pi.providers = res;
+            ArrayList<ProviderInfo> result = new ArrayList<>(p.providers.size());
+            for (VPackage.ProviderComponent item : p.providers) {
+                if (!matchesComponent(item.info, flags)) continue;
+                result.add(copyProvider(item, flags, pi.applicationInfo));
             }
+            if (!result.isEmpty()) pi.providers = result.toArray(new ProviderInfo[result.size()]);
         }
         if ((flags & PackageManager.GET_INSTRUMENTATION) != 0) {
             int N = p.instrumentation.size();
@@ -510,15 +402,6 @@ public class PackageParserEx {
         return pi;
     }
 
-    private static boolean copyNeeded(int flags, VPackage p,
-                                      PackageUserState state, Bundle metaData, int userId) {
-        if (!state.installed || state.hidden) {
-            return true;
-        }
-        return (flags & PackageManager.GET_META_DATA) != 0
-                && (metaData != null || p.mAppMetaData != null);
-    }
-
     public static ApplicationInfo generateApplicationInfo(VPackage p, int flags,
                                                           PackageUserState state, int userId) {
         if (p == null) return null;
@@ -526,13 +409,13 @@ public class PackageParserEx {
             return null;
         }
 
-        if (!copyNeeded(flags, p, state, null, userId)) {
-            initApplicationAsUser(p.applicationInfo, userId);
-            return p.applicationInfo;
-        }
-
-        // Make shallow copy so we can store the metadata/libraries safely
+        // dataDir is always user-specific, even when no metadata was requested.
+        // Never mutate the shared template while another clone is launching.
         ApplicationInfo ai = new ApplicationInfo(p.applicationInfo);
+        if (state.installed) ai.flags |= ApplicationInfo.FLAG_INSTALLED;
+        else ai.flags &= ~ApplicationInfo.FLAG_INSTALLED;
+        if (state.launched) ai.flags &= ~ApplicationInfo.FLAG_STOPPED;
+        else ai.flags |= ApplicationInfo.FLAG_STOPPED;
         if ((flags & PackageManager.GET_META_DATA) != 0) {
             ai.metaData = p.mAppMetaData;
         }
@@ -541,19 +424,31 @@ public class PackageParserEx {
     }
 
 
+    private static boolean matchesComponent(android.content.pm.ComponentInfo info, int flags) {
+        // The legacy framework parser adds the settings trampoline to the activity list.
+        if (info instanceof ActivityInfo && "android.app.AppDetailsActivity".equals(info.name)) return false;
+        return info.enabled || (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
+    }
+
     public static ActivityInfo generateActivityInfo(VPackage.ActivityComponent a, int flags,
                                                     PackageUserState state, int userId) {
         if (a == null) return null;
         if (!checkUseInstalledOrHidden(state, flags)) {
             return null;
         }
+        return copyActivity(a, flags, generateApplicationInfo(a.owner, flags, state, userId));
+    }
+
+    // Share only within this user's PackageInfo so Android can squash repeated
+    // ApplicationInfo objects when sending hundreds of components over Binder.
+    private static ActivityInfo copyActivity(VPackage.ActivityComponent a, int flags, ApplicationInfo app) {
         // Make shallow copies so we can store the metadata safely
         ActivityInfo ai = new ActivityInfo(a.info);
         if ((flags & PackageManager.GET_META_DATA) != 0
                 && (a.metaData != null)) {
             ai.metaData = a.metaData;
         }
-        ai.applicationInfo = generateApplicationInfo(a.owner, flags, state, userId);
+        ai.applicationInfo = app;
         return ai;
     }
 
@@ -563,12 +458,16 @@ public class PackageParserEx {
         if (!checkUseInstalledOrHidden(state, flags)) {
             return null;
         }
+        return copyService(s, flags, generateApplicationInfo(s.owner, flags, state, userId));
+    }
+
+    private static ServiceInfo copyService(VPackage.ServiceComponent s, int flags, ApplicationInfo app) {
         ServiceInfo si = new ServiceInfo(s.info);
         // Make shallow copies so we can store the metadata safely
         if ((flags & PackageManager.GET_META_DATA) != 0 && s.metaData != null) {
             si.metaData = s.metaData;
         }
-        si.applicationInfo = generateApplicationInfo(s.owner, flags, state, userId);
+        si.applicationInfo = app;
         return si;
     }
 
@@ -578,7 +477,10 @@ public class PackageParserEx {
         if (!checkUseInstalledOrHidden(state, flags)) {
             return null;
         }
-        // Make shallow copies so we can store the metadata safely
+        return copyProvider(p, flags, generateApplicationInfo(p.owner, flags, state, userId));
+    }
+
+    private static ProviderInfo copyProvider(VPackage.ProviderComponent p, int flags, ApplicationInfo app) {
         ProviderInfo pi = new ProviderInfo(p.info);
         if ((flags & PackageManager.GET_META_DATA) != 0
                 && (p.metaData != null)) {
@@ -588,7 +490,7 @@ public class PackageParserEx {
         if ((flags & PackageManager.GET_URI_PERMISSION_PATTERNS) == 0) {
             pi.uriPermissionPatterns = null;
         }
-        pi.applicationInfo = generateApplicationInfo(p.owner, flags, state, userId);
+        pi.applicationInfo = app;
         return pi;
     }
 

@@ -55,6 +55,9 @@ public class VirtualRuntime {
     public static <T> T crash(RemoteException e) throws RuntimeException {
         e.printStackTrace();
         if (VirtualCore.get().isVAppProcess()) {
+            if (com.lody.virtual.BuildConfig.DEBUG) {
+                android.util.Log.i("CloneBoxTest", "client stop after " + e.getClass().getSimpleName());
+            }
             Process.killProcess(Process.myPid());
             System.exit(0);
         }

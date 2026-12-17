@@ -1,3 +1,4 @@
+// CloneBox modification notice: this file differs from the pinned upstream; see THIRD_PARTY.md and repository history.
 package com.lody.virtual.client.hook.proxies.view;
 
 import android.annotation.SuppressLint;
@@ -44,6 +45,13 @@ public class AutoFillManagerStub extends BinderInvocationProxy {
     @Override
     public void inject() throws Throwable {
         super.inject();
+        addMethodProxy(new SafeAutofillSessionProxy("startSession"));
+        addMethodProxy(new SafeAutofillSessionProxy("updateOrRestartSession"));
+        addMethodProxy(new ReplaceLastPkgMethodProxy("isServiceEnabled"));
+        // During attachBaseContext Android has not published the Application yet.
+        // A new AutofillManager will use the installed binder once it is ready.
+        if (mirror.android.app.ActivityThread.mInitialApplication.get(
+                com.lody.virtual.client.core.VirtualCore.mainThread()) == null) return;
         try {
             Object AutoFillManagerInstance = getContext().getSystemService(AUTO_FILL_NAME);
             if (AutoFillManagerInstance == null) {
@@ -58,12 +66,7 @@ public class AutoFillManagerStub extends BinderInvocationProxy {
             AutoFillManagerServiceField.set(AutoFillManagerInstance, AutoFillManagerProxy);
         } catch (Throwable tr) {
             Log.e(TAG, "AutoFillManagerStub inject error.", tr);
-            // Don't return — still register method proxies via the binder hook path
         }
-
-        addMethodProxy(new SafeAutofillSessionProxy("startSession"));
-        addMethodProxy(new SafeAutofillSessionProxy("updateOrRestartSession"));
-        addMethodProxy(new ReplaceLastPkgMethodProxy("isServiceEnabled"));
     }
 
     /**

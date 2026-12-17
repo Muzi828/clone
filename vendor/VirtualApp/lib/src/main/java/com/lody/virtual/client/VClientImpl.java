@@ -22,8 +22,8 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
 import android.os.Message;
-import android.os.Process;
 import android.os.RemoteException;
+import android.text.TextUtils;
 import android.os.StrictMode;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -45,7 +45,6 @@ import com.lody.virtual.client.ipc.VirtualStorageManager;
 import com.lody.virtual.client.stub.VASettings;
 import com.lody.virtual.helper.compat.BuildCompat;
 import com.lody.virtual.helper.compat.StorageManagerCompat;
-import com.lody.virtual.helper.utils.Reflect;
 import com.lody.virtual.helper.utils.VLog;
 import com.lody.virtual.os.VEnvironment;
 import com.lody.virtual.os.VUserHandle;
@@ -63,7 +62,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import dalvik.system.DelegateLastClassLoader;
 import mirror.android.app.ActivityThread;
 import mirror.android.app.ActivityThreadNMR1;
 import mirror.android.app.ContextImpl;
@@ -95,15 +93,40 @@ public final class VClientImpl extends IVClient.Stub {
     @SuppressLint("StaticFieldLeak")
     private static final VClientImpl gClient = new VClientImpl();
     private final H mH = new H();
-    private ConditionVariable mTempLock;
+    private volatile ConditionVariable mTempLock;
     private Instrumentation mInstrumentation = AppInstrumentation.getDefault();
-    private IBinder token;
-    private int vuid;
+    private volatile IBinder token;
+    private volatile int vuid;
     private VDeviceInfo deviceInfo;
     private AppBindData mBoundApplication;
     private Application mInitialApplication;
     private CrashHandler crashHandler;
     private IUiCallback mUiCallback;
+    private final PrivateBindings bindings = new PrivateBindings();
+
+    private void checkServiceManager() {
+        VirtualCore core = VirtualCore.get();
+        if (android.os.Binder.getCallingUid() != core.myUid()
+                || android.os.Binder.getCallingPid() != core.getSystemPid() || token == null) {
+            throw new SecurityException("Only the container service manager can schedule bindings");
+        }
+    }
+    @Override public void scheduleBinding(int command, IBinder serviceToken,
+                                           android.content.pm.ServiceInfo info, Intent request, int startId) {
+        checkServiceManager();
+        bindings.schedule(this, command, serviceToken, info, request, startId);
+    }
+    @Override public void bindingResult(IBinder connection, ComponentName component,
+                                        IBinder endpoint, boolean dead) {
+        checkServiceManager();
+        if (!(connection instanceof com.lody.virtual.client.hook.secondary.ServiceConnectionDelegate)
+                || component == null || !component.getPackageName().equals(getCurrentPackage())) {
+            throw new SecurityException("Binding is not local to this application");
+        }
+        com.lody.virtual.client.hook.secondary.ServiceConnectionDelegate callback =
+                (com.lody.virtual.client.hook.secondary.ServiceConnectionDelegate) connection;
+        VirtualRuntime.getUIHandler().post(() -> callback.localResult(component,endpoint,dead));
+    }
 
     public static VClientImpl get() {
         return gClient;
@@ -190,9 +213,14 @@ public final class VClientImpl extends IVClient.Stub {
         return token;
     }
 
-    public void initProcess(IBinder token, int vuid) {
-        this.token = token;
+    public synchronized boolean initProcess(IBinder token, int vuid) {
+        // A surviving child retains class loaders and location listeners. A new
+        // service instance must allocate its own process, never reuse this one.
+        if (token == null) return false;
+        if (this.token != null) return this.token.equals(token) && this.vuid == vuid;
         this.vuid = vuid;
+        this.token = token;
+        return true;
     }
 
     private void handleNewIntent(NewIntentData data) {
@@ -243,22 +271,42 @@ public final class VClientImpl extends IVClient.Stub {
 
     public void bindApplicationForActivity(final String packageName, final String processName, final Intent intent) {
         mUiCallback = VirtualCore.getUiCallback(intent);
+        if (mUiCallback != null) {
+            try {
+                mUiCallback.onAppStarting(packageName, VUserHandle.myUserId());
+            } catch (RemoteException ignored) { /* The parent may have been recreated. */ }
+        }
         bindApplication(packageName, processName);
     }
 
     public void bindApplication(final String packageName, final String processName) {
+        final ConditionVariable lock = new ConditionVariable();
         if (Looper.getMainLooper() == Looper.myLooper()) {
-            bindApplicationNoCheck(packageName, processName, new ConditionVariable());
+            bindAndNotify(packageName, processName, lock);
         } else {
-            final ConditionVariable lock = new ConditionVariable();
-            VirtualRuntime.getUIHandler().post(new Runnable() {
+            if (!VirtualRuntime.getUIHandler().post(new Runnable() {
                 @Override
                 public void run() {
-                    bindApplicationNoCheck(packageName, processName, lock);
-                    lock.open();
+                    bindAndNotify(packageName, processName, lock);
                 }
-            });
+            })) throw new IllegalStateException("Application thread unavailable");
             lock.block();
+        }
+    }
+
+    private void bindAndNotify(String packageName, String processName, ConditionVariable lock) {
+        try {
+            bindApplicationNoCheck(packageName, processName, lock);
+        } catch (RuntimeException | Error failure) {
+            if (mUiCallback != null) {
+                try {
+                    mUiCallback.onOpenFailed(packageName, VUserHandle.myUserId());
+                } catch (RemoteException ignored) { }
+            }
+            throw failure;
+        } finally {
+            if (mTempLock == lock) mTempLock = null;
+            lock.open();
         }
     }
 
@@ -269,7 +317,9 @@ public final class VClientImpl extends IVClient.Stub {
         }
         mTempLock = lock;
         try {
-            setupUncaughtHandler();
+            // Leave Android's normal crash reporting and thread groups intact when
+            // the host has not registered a handler.
+            if (crashHandler != null) setupUncaughtHandler();
         } catch (Throwable e) {
             e.printStackTrace();
         }
@@ -287,11 +337,11 @@ public final class VClientImpl extends IVClient.Stub {
         AppBindData data = new AppBindData();
         InstalledAppInfo info = VirtualCore.get().getInstalledAppInfo(packageName, 0);
         if (info == null) {
-            new Exception("App not exist!").printStackTrace();
-            Process.killProcess(0);
-            System.exit(0);
+            throw new IllegalStateException("Missing installed application");
         }
-        data.appInfo = VPackageManager.get().getApplicationInfo(packageName, 0, getUserId(vuid));
+        data.appInfo = VPackageManager.get().getApplicationInfo(packageName,
+                PackageManager.GET_META_DATA | PackageManager.GET_SHARED_LIBRARY_FILES, getUserId(vuid));
+        if (data.appInfo == null) throw new IllegalStateException("Missing application metadata");
         data.processName = processName;
         data.appInfo.processName = processName;
         data.providers = VPackageManager.get().queryContentProviders(processName, getVUid(), PackageManager.GET_META_DATA);
@@ -318,16 +368,23 @@ public final class VClientImpl extends IVClient.Stub {
         if (VASettings.ENABLE_IO_REDIRECT) {
             startIOUniformer();
         }
-        NativeEngine.launchEngine();
+        // Verified installed APKs use the platform's compiled code and library paths.
+        // They have no private odex to redirect. Keep ART's loader untouched in this case.
+        boolean privateCode = data.appInfo.sourceDir == null || !data.appInfo.sourceDir.startsWith("/data/app/");
+        if (privateCode) NativeEngine.startDexOverride();
+        NativeEngine.launchEngine(privateCode);
         Object mainThread = VirtualCore.mainThread();
-        NativeEngine.startDexOverride();
+        // The OS creates these for installed packages. Virtual users lack permission to
+        // chown directories to the synthetic package's cache GID during Context setup.
+        for (String folder : new String[]{"cache", "code_cache"}) {
+            File dir = new File(data.appInfo.dataDir, folder);
+            if (!dir.isDirectory() && !dir.mkdir() && !dir.isDirectory()) {
+                throw new IllegalStateException("Unable to create private " + folder);
+            }
+        }
         Context context = createPackageContext(data.appInfo.packageName);
         try {
-            // anti-virus, fuck ESET-NOD32: a variant of Android/AdDisplay.AdLock.AL potentially unwanted
-            // we can make direct call... use reflect to bypass.
-            // System.setProperty("java.io.tmpdir", context.getCacheDir().getAbsolutePath());
-            System.class.getDeclaredMethod("setProperty", String.class, String.class)
-                    .invoke(null, "java.io.tmpdir", context.getCacheDir().getAbsolutePath());
+            System.setProperty("java.io.tmpdir", context.getCacheDir().getAbsolutePath());
         } catch (Throwable ignored) {
             VLog.e(TAG, "set tmp dir error:", ignored);
         }
@@ -366,31 +423,17 @@ public final class VClientImpl extends IVClient.Stub {
             InvocationStubManager.getInstance().checkEnv(AppInstrumentation.class);
         }
 
-        ApplicationInfo applicationInfo = LoadedApk.mApplicationInfo.get(data.info);
-        if (Build.VERSION.SDK_INT >= 26 && applicationInfo.splitNames == null) {
-            applicationInfo.splitNames = new String[1];
-        }
-
-
-        // CloneBox modification: Xposed module loading and its unused dependencies
-        // are removed. Cloning, photo policy and location use the container hooks.
-
+        // Keep the platform's class loader hierarchy and null split names for
+        // single APKs. Adding unrelated test jars after linking is unsupported.
         ClassLoader cl = LoadedApk.getClassLoader.call(data.info);
-        if (BuildCompat.isS()) {
-            ClassLoader parent = cl.getParent();
-            // Inject android.test.base into parent chain
-            parent = new DelegateLastClassLoader("/system/framework/android.test.base.jar", parent);
-            // Inject org.apache.http.legacy for apps that need it (targetSdk < 28 or uses-library declared)
-            if (data.appInfo.sharedLibraryFiles != null) {
-                for (String lib : data.appInfo.sharedLibraryFiles) {
-                    if (lib != null && lib.contains("org.apache.http.legacy")) {
-                        parent = new DelegateLastClassLoader(lib, parent);
-                        VLog.i(TAG, "Injected Apache HTTP legacy jar into ClassLoader: " + lib);
-                        break;
-                    }
-                }
-            }
-            Reflect.on(cl).set("parent", parent);
+        Thread.currentThread().setContextClassLoader(cl);
+        if (com.lody.virtual.BuildConfig.DEBUG) {
+            ApplicationInfo loaded = LoadedApk.mApplicationInfo.get(data.info);
+            android.util.Log.i("CloneBoxTest", "loader "
+                    + "source=" + TextUtils.equals(loaded.sourceDir, data.appInfo.sourceDir)
+                    + " native=" + TextUtils.equals(loaded.nativeLibraryDir, data.appInfo.nativeLibraryDir)
+                    + " data=" + TextUtils.equals(loaded.dataDir, data.appInfo.dataDir)
+                    + " single=" + (loaded.splitNames == null || loaded.splitNames.length == 0));
         }
 
         // Android P+ (API 28): Set the guest app's AppComponentFactory on the LoadedApk.
@@ -398,9 +441,10 @@ public final class VClientImpl extends IVClient.Stub {
         // to instantiate activities, services, etc. with injected dependencies.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && data.appInfo.appComponentFactory != null) {
             try {
-                Object factory = cl.loadClass(data.appInfo.appComponentFactory).newInstance();
-                LoadedApk.mAppComponentFactory.set(data.info, factory);
-                VLog.i(TAG, "Set AppComponentFactory: " + data.appInfo.appComponentFactory);
+                Class<?> factoryType = cl.loadClass(data.appInfo.appComponentFactory);
+                if (!factoryType.isInstance(LoadedApk.mAppComponentFactory.get(data.info))) {
+                    LoadedApk.mAppComponentFactory.set(data.info, factoryType.newInstance());
+                }
             } catch (Throwable e) {
                 VLog.w(TAG, "Failed to set AppComponentFactory: " + data.appInfo.appComponentFactory, e);
             }
@@ -408,9 +452,13 @@ public final class VClientImpl extends IVClient.Stub {
 
         if (Build.VERSION.SDK_INT >= 30)
             ApplicationConfig.setDefaultInstance.call(new Object[] { null });
-        mInitialApplication = LoadedApk.makeApplication.call(data.info, false, null);
-
-        // ExposedBridge.patchAppClassLoader(context);
+        try {
+            mInitialApplication = LoadedApk.makeApplication.callWithException(data.info, false, null);
+            if (mInitialApplication == null) throw new IllegalStateException("Application was not created");
+        } catch (Throwable failure) {
+            VActivityManager.get().appDoneExecuting();
+            throw new IllegalStateException("Unable to initialize " + packageName, failure);
+        }
 
         mirror.android.app.ActivityThread.mInitialApplication.set(mainThread, mInitialApplication);
 
@@ -458,17 +506,7 @@ public final class VClientImpl extends IVClient.Stub {
             }
         } catch (Exception e) {
             if (!mInstrumentation.onException(mInitialApplication, e)) {
-                // 1. tell ui that do not need wait use now.
-                if (mUiCallback != null) {
-                    try {
-                        mUiCallback.onOpenFailed(packageName, VUserHandle.myUserId());
-                    } catch (RemoteException ignored) {
-                    }
-                }
-                // 2. tell vams that launch finish.
                 VActivityManager.get().appDoneExecuting();
-
-                // 3. rethrow
                 throw new RuntimeException(
                         "Unable to create application " + (mInitialApplication == null ? " [null application] " : mInitialApplication.getClass().getName())
                                 + ": " + e.toString(), e);
@@ -563,21 +601,25 @@ public final class VClientImpl extends IVClient.Stub {
         NativeEngine.redirectDirectory("/sys/class/net/eth0/address", wifiMacAddressFile);
         NativeEngine.redirectDirectory("/sys/class/net/wifi/address", wifiMacAddressFile);
 
+        // Directory rules are first-match. Resolve the legacy lib aliases before
+        // the parent data directory, including on a pre-existing clone.
+        String templateLib = VEnvironment.getAppLibDirectory(info.packageName).getAbsolutePath();
+        String libPath = (info.flags & ApplicationInfo.FLAG_EXTRACT_NATIVE_LIBS) != 0
+                && info.nativeLibraryDir != null && new File(info.nativeLibraryDir).isDirectory()
+                ? info.nativeLibraryDir : templateLib;
+        File dataUserLib = new File(info.dataDir, "lib");
+        NativeEngine.redirectDirectory(dataUserLib.getAbsolutePath(), libPath);
+        NativeEngine.redirectDirectory("/data/data/" + info.packageName + "/lib/", libPath);
+        NativeEngine.redirectDirectory("/data/user/0/" + info.packageName + "/lib/", libPath);
         NativeEngine.redirectDirectory("/data/data/" + info.packageName, info.dataDir);
         NativeEngine.redirectDirectory("/data/user/0/" + info.packageName, info.dataDir);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             NativeEngine.redirectDirectory("/data/user_de/0/" + info.packageName, info.dataDir);
         }
-        String libPath = VEnvironment.getAppLibDirectory(info.packageName).getAbsolutePath();
-        String userLibPath = new File(VEnvironment.getUserSystemDirectory(userId), info.packageName + "/lib").getAbsolutePath();
-        NativeEngine.redirectDirectory(userLibPath, libPath);
-        NativeEngine.redirectDirectory("/data/data/" + info.packageName + "/lib/", libPath);
-        NativeEngine.redirectDirectory("/data/user/0/" + info.packageName + "/lib/", libPath);
-
-        File dataUserLib = new File(VEnvironment.getDataUserPackageDirectory(userId, info.packageName), "lib");
         if (!dataUserLib.exists()) {
             try {
-                Os.symlink(libPath, dataUserLib.getPath());
+                // Never persist a symlink outside of virtual storage.
+                Os.symlink(templateLib, dataUserLib.getPath());
             } catch (ErrnoException e) {
                 VLog.w(TAG, "symlink error", e);
             }
@@ -748,9 +790,8 @@ public final class VClientImpl extends IVClient.Stub {
 
     @Override
     public IBinder acquireProviderClient(ProviderInfo info) {
-        if (mTempLock != null) {
-            mTempLock.block();
-        }
+        ConditionVariable pending = mTempLock;
+        if (pending != null && Looper.myLooper() != Looper.getMainLooper()) pending.block();
         if (!isBound()) {
             VClientImpl.get().bindApplication(info.packageName, info.processName);
         }

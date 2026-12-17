@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' version '9.3.3' }
+
+android {
+    namespace 'top.niunaijun.blackbox'
+    compileSdk 37
+    defaultConfig {
+        applicationId project.hasProperty('compat') ? 'com.clonebox.compat' : 'com.clonebox.bbrlab'
+        minSdk 34
+        targetSdk 33
+        versionCode 10
+        versionName '0.1.10'
+        buildConfigField 'boolean', 'ROUTE_DIAGNOSTICS', project.findProperty('routeDiagnostics') == 'true' ? 'true' : 'false'
+        javaCompileOptions.annotationProcessorOptions.classNames = [
+            'top.niunaijun.blackreflection.BlackReflectionProcessor'
+        ]
+    }
+    buildFeatures { aidl true; buildConfig true }
+    sourceSets {
+        main {
+            def core = 'build/selected/Bcore/src/main'
+            manifest.srcFile project.hasProperty('compat') ? 'build/selected/CompatManifest.xml' : "$core/AndroidManifest.xml"
+            java.srcDirs = ['src', "$core/java"]
+            if (project.hasProperty('compat')) java.exclude '**/LabActivity.java'
+            aidl.srcDirs = ["$core/aidl"]
+            res.srcDirs = ["$core/res"]
+            assets.srcDirs = project.hasProperty('compat') ? ['build/selected/compat-assets'] : ["$core/assets"]
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation project(':reflection')
+    annotationProcessor project(':compiler')
+    implementation('androidx.core:core:1.13.1') {
+        exclude group: 'androidx.profileinstaller'
+    }
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
+}

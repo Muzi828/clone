@@ -1,0 +1,39 @@
+// Optional local, separate-ID debug build. No test entry points in the distributable.
+settingsEvaluated { settings ->
+    settings.include ':runtimeProbe'
+    settings.project(':runtimeProbe').projectDir = new File(settings.rootDir, 'tests/device-lab/runtime')
+}
+beforeProject { p ->
+    if (p.path in [':app', ':probe']) p.plugins.withId('com.android.application') {
+        p.layout.buildDirectory.set(p.file('build/device-lab'))
+        def lab = p.rootProject.file('tests/device-lab')
+        def isHost = p.path == ':app'
+        def manifest = p.file('build/device-lab/lab-manifest/AndroidManifest.xml')
+        manifest.parentFile.mkdirs()
+        def xml = p.file('src/main/AndroidManifest.xml').getText('UTF-8')
+        if (isHost) {
+            xml = xml.replace('android:label="分身空间"','android:label="分身空间 · 容器自测"')
+                .replaceAll('(?s)<activity android:name="\\.MainActivity"[^>]*>.*?</activity>',
+                    '<activity android:name=".MainActivity" android:exported="false" />')
+                .replace('</application>', '<activity android:name="com.clonebox.app.LabActivity" android:exported="true" android:permission="android.permission.DUMP" /><provider android:name="com.clonebox.app.LabStartup" android:authorities="com.clonebox.devtest.startup" android:exported="false" android:process=":p0" /></application>')
+            p.androidComponents.finalizeDsl { cfg -> cfg.defaultConfig.applicationId = 'com.clonebox.devtest' }
+            p.android.sourceSets.main.java.srcDir(new File(lab, 'host'))
+            def stage = p.tasks.register('stageLocationProbe', Copy) {
+                dependsOn ':probe:assembleDebug', ':runtimeProbe:assembleDebug'
+                from p.rootProject.file('probe/build/device-lab/outputs/apk/debug/probe-debug.apk')
+                from new File(lab,'runtime/build/outputs/apk/debug/runtimeProbe-debug.apk')
+                rename 'probe-debug.apk', 'location-probe.apk'
+                rename 'runtimeProbe-debug.apk', 'runtime-probe.apk'
+                into p.file('build/device-lab/staged')
+            }
+            p.android.sourceSets.main.assets.srcDir(p.file('build/device-lab/staged'))
+            p.tasks.matching { it.name == 'mergeDebugAssets' }.configureEach { dependsOn stage }
+        } else {
+            p.androidComponents.finalizeDsl { cfg -> cfg.defaultConfig.applicationId = 'com.clonebox.probe.providers' }
+            xml = xml.replace('<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />', '')
+            p.android.sourceSets.main.java.setSrcDirs([new File(lab, 'probe')])
+        }
+        manifest.setText(xml, 'UTF-8')
+        p.android.sourceSets.main.manifest.srcFile(manifest)
+    }
+}

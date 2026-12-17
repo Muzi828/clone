@@ -1,0 +1,2 @@
+plugins { id 'java-library' }
+sourceSets.main.java.srcDirs = [rootProject.file('build/selected/black-reflection/src/main/java')]

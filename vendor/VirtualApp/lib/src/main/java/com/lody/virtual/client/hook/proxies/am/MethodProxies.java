@@ -1036,6 +1036,10 @@ class MethodProxies {
             service.setDataAndType(service.getData(), resolvedType);
             ServiceInfo serviceInfo = VirtualCore.get().resolveServiceInfo(service, VUserHandle.myUserId());
             if (serviceInfo != null) {
+                // Ordinary in-process work cannot stand in for an Android foreground service.
+                if (Build.VERSION.SDK_INT >= 36 && args.length > 3 && Boolean.TRUE.equals(args[3])) {
+                    return null;
+                }
                 if (isFiltered(service)) {
                     return service.getComponent();
                 }

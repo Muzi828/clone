@@ -12,17 +12,7 @@ try {
     $sdkSetting = $env:ANDROID_HOME.Replace('\', '/')
     [System.IO.File]::WriteAllText((Join-Path $projectDir 'local.properties'), "sdk.dir=$sdkSetting`n")
     if (-not $SkipTests) {
-        New-Item -ItemType Directory -Force -Path 'build/core-tests' | Out-Null
-        & "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 -classpath "$env:ANDROID_HOME/platforms/android-35/android.jar" -d build/core-tests app/src/main/java/com/clonebox/app/Coordinates.java tests/CoordinatesTest.java app/src/main/java/com/clonebox/app/MapProjection.java tests/MapProjectionTest.java app/src/main/java/com/clonebox/app/UpdateChecks.java tests/UpdateChecksTest.java app/src/main/java/com/clonebox/app/ReleaseFeed.java tests/ReleaseFeedTest.java
-        if ($LASTEXITCODE -ne 0) { throw 'Core test compilation failed' }
-        & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests CoordinatesTest
-        if ($LASTEXITCODE -ne 0) { throw 'Core tests failed' }
-        & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests MapProjectionTest
-        if ($LASTEXITCODE -ne 0) { throw 'Map projection tests failed' }
-        & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests UpdateChecksTest
-        if ($LASTEXITCODE -ne 0) { throw 'Update verification tests failed' }
-        & "$env:JAVA_HOME/bin/java.exe" -cp build/core-tests com.clonebox.app.ReleaseFeedTest
-        if ($LASTEXITCODE -ne 0) { throw 'Release feed tests failed' }
+        & (Join-Path $PSScriptRoot 'test-core.ps1')
     }
     & $gradleBin --no-daemon :app:assembleDebug :probe:assembleDebug
     if ($LASTEXITCODE -ne 0) { throw 'Android build failed' }

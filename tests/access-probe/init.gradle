@@ -1,0 +1,16 @@
+// gradle -I tests/access-probe/init.gradle :probe:assembleDebug
+beforeProject { p ->
+    if (p.path != ':probe') return
+    p.plugins.withId('com.android.application') {
+        def fixture = p.rootProject.file('tests/access-probe')
+        p.layout.buildDirectory.set(p.file('build/access-probe'))
+        p.androidComponents.finalizeDsl { cfg ->
+            cfg.defaultConfig.applicationId = 'org.example.accessprobe'
+            cfg.sourceSets.main.manifest.srcFile(new File(fixture, 'AndroidManifest.xml'))
+            cfg.sourceSets.main.java.setSrcDirs([new File(fixture, 'src')])
+        }
+        p.androidComponents.beforeVariants(p.androidComponents.selector().withBuildType('release')) {
+            it.enable = false
+        }
+    }
+}

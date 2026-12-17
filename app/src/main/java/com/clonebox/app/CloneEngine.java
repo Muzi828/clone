@@ -1,16 +1,13 @@
 package com.clonebox.app;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import com.lody.virtual.client.core.InstallStrategy;
 import com.lody.virtual.client.core.VirtualCore;
 import com.lody.virtual.client.ipc.VActivityManager;
 import com.lody.virtual.client.ipc.VirtualLocationManager;
 import com.lody.virtual.client.ipc.VirtualStorageManager;
 import com.lody.virtual.os.VUserInfo;
 import com.lody.virtual.os.VUserManager;
-import com.lody.virtual.remote.InstallResult;
 import com.lody.virtual.remote.vloc.VLocation;
 import java.io.File;
 import java.util.ArrayList;
@@ -19,18 +16,31 @@ import com.lody.virtual.remote.InstalledAppInfo;
 
 final class CloneEngine {
     private final Context context;
-    CloneEngine(Context context) { this.context = context.getApplicationContext(); }
+    private final CompatEngine compat;
+    CloneEngine(Context context) {
+        this.context = context.getApplicationContext();
+        compat = new CompatEngine(this.context);
+    }
     void ready() {
         EngineBootstrap.prepareHost(context);
         VirtualCore.get().waitForEngine();
     }
     CloneRecord create(ApplicationInfo app, String name) throws Exception {
-        ready();
+        if (!CompatEngine.canClone(context, app.packageName))
+            throw new IllegalStateException("无法为分身空间或引擎组件创建分身。");
         // Never silently install only a base APK and claim split-package support.
         if (app.splitSourceDirs != null && app.splitSourceDirs.length > 0)
             throw new IllegalStateException("此应用由多个 Split APK 组成，当前测试版尚未验证该安装方式，已停止创建。");
         boolean hasNative = false, compatible = false;
+        // On a multi-ABI system the package manager may have installed the host
+        // for a different ABI than the first hardware preference.
         String hostAbi = android.os.Build.SUPPORTED_64_BIT_ABIS[0];
+        String libDir = context.getApplicationInfo().nativeLibraryDir;
+        if (libDir != null) {
+            String folder = new File(libDir).getName();
+            if ("arm64".equals(folder)) hostAbi = "arm64-v8a";
+            if ("x86_64".equals(folder)) hostAbi = "x86_64";
+        }
         try (java.util.zip.ZipFile apk = new java.util.zip.ZipFile(app.sourceDir)) {
             java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = apk.entries();
             while (entries.hasMoreElements()) {
@@ -42,24 +52,15 @@ final class CloneEngine {
             }
         }
         if (hasNative && !compatible) throw new IllegalStateException("此 APK 不包含 " + hostAbi + " 本地库；当前仅支持 64 位应用。");
-        if (!VirtualCore.get().isAppInstalled(app.packageName)) {
-            InstallResult result = VirtualCore.get().installPackage(app.sourceDir,
-                    InstallStrategy.SKIP_DEX_OPT);
-            if (result == null || !result.isSuccess)
-                throw new IllegalStateException("引擎安装失败：" + (result == null ? "无响应" : result.error));
+        // Reserve a card ID outside the legacy virtual-user range. The companion
+        // installs the app on first launch with the card's current location mode.
+        int id = 100000;
+        for (CloneRecord existing : new CloneStore(context).read()) {
+            if (existing.userId >= id) id = Math.addExact(existing.userId, 1);
         }
-        VUserInfo user = VUserManager.get().createUser(name, 0);
-        if (user == null) throw new IllegalStateException("创建空间失败：请检查存储和引擎用户限制。");
-        CloneRecord record = new CloneRecord(user.id, app.packageName, name);
-        try {
-            if (!VirtualCore.get().installPackageAsUser(user.id, app.packageName))
-                throw new IllegalStateException("无法将应用安装到独立空间。");
-            configureStorage(record);
-            return record;
-        } catch (Exception error) {
-            try { delete(record); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
-            throw error;
-        }
+        CloneRecord record = new CloneRecord(id, app.packageName, name);
+        record.legacy = false;
+        return record;
     }
     /** Recover completed engine installs after process death; never delete an unknown space. */
     List<CloneRecord> recoverable() {
@@ -71,17 +72,15 @@ final class CloneEngine {
             List<InstalledAppInfo> apps = VirtualCore.get().getInstalledAppsAsUser(user.id, 0);
             if (apps == null) throw new IllegalStateException("无法读取空间 " + user.id + " 的应用，未自动清理。");
             for (InstalledAppInfo app : apps) {
+                if (!CompatEngine.canClone(context, app.packageName)) continue;
                 CloneRecord c = new CloneRecord(user.id, app.packageName,
                         user.name == null || user.name.trim().isEmpty() ? "恢复的分身 · " + user.id : user.name);
                 VirtualLocationManager locations = VirtualLocationManager.get();
-                if (locations.getMode(user.id, app.packageName) == VirtualLocationManager.MODE_USE_SELF) {
+                if (locations.getMode(user.id, app.packageName) != VirtualLocationManager.MODE_CLOSE) {
                     VLocation point = locations.getLocation(user.id, app.packageName);
-                    if (point != null) {
-                        try {
-                            Coordinates valid = new Coordinates(point.latitude, point.longitude);
-                            c.latitude = valid.latitude; c.longitude = valid.longitude;
-                        } catch (IllegalArgumentException ignored) { }
-                    }
+                    if (point == null) throw new IllegalStateException("旧空间的位置记录不完整，未自动切换为手机定位。");
+                    Coordinates valid = new Coordinates(point.latitude, point.longitude);
+                    c.latitude = valid.latitude; c.longitude = valid.longitude;
                 }
                 result.add(c);
             }
@@ -96,37 +95,22 @@ final class CloneEngine {
         VirtualStorageManager.get().setVirtualStorageState(c.packageName, c.userId, true);
     }
     void location(CloneRecord c, Coordinates point) {
-        ready();
-        stop(c);
-        VLocation location = new VLocation();
-        location.latitude = point.latitude; location.longitude = point.longitude; location.accuracy = 5;
-        VirtualLocationManager manager = VirtualLocationManager.get();
-        manager.setLocation(c.userId, c.packageName, location);
-        manager.setMode(c.userId, c.packageName, VirtualLocationManager.MODE_USE_SELF);
-        VLocation saved = manager.getLocation(c.userId, c.packageName);
-        if (saved == null || saved.latitude != point.latitude || saved.longitude != point.longitude
-                || manager.getMode(c.userId, c.packageName) != VirtualLocationManager.MODE_USE_SELF)
-            throw new IllegalStateException("定位配置未通过引擎读回校验。");
-        c.latitude = point.latitude; c.longitude = point.longitude;
+        if (point != null) {
+            c.latitude = point.latitude; c.longitude = point.longitude;
+        } else if (c.point() != null) {
+            throw new IllegalStateException("请先确认清除已设地址。");
+        }
+        compat.location(c);
     }
-    int launch(CloneRecord c) {
-        ready();
-        if (c.latitude == null || c.longitude == null) throw new IllegalStateException("请先为这个分身设置坐标。");
-        if (!VirtualCore.get().isAppInstalledAsUser(c.userId, c.packageName))
-            throw new IllegalStateException("分身已缺失，请删除本条记录后重新创建。");
-        configureStorage(c);
-        VirtualLocationManager manager = VirtualLocationManager.get();
-        VLocation saved = manager.getLocation(c.userId, c.packageName);
-        if (saved == null || saved.latitude != c.latitude || saved.longitude != c.longitude
-                || manager.getMode(c.userId, c.packageName) != VirtualLocationManager.MODE_USE_SELF)
-            location(c, new Coordinates(c.latitude, c.longitude));
-        Intent intent = VirtualCore.get().getLaunchIntent(c.packageName, c.userId);
-        if (intent == null) throw new IllegalStateException("没有可启动的入口，请检查应用兼容性。");
-        return VActivityManager.get().startActivity(intent, c.userId);
+    int launch(CloneRecord c) throws Exception {
+        return compat.launch(c);
     }
-    void stop(CloneRecord c) { ready(); VActivityManager.get().killAppByPkg(c.packageName, c.userId); }
+    void stop(CloneRecord c) { compat.stop(c); }
     void delete(CloneRecord c) throws Exception {
-        ready(); stop(c);
+        compat.delete(c);
+        if (!c.legacy) return;
+        ready();
+        VActivityManager.get().killAppByPkg(c.packageName, c.userId);
         if (VirtualCore.get().isAppInstalledAsUser(c.userId, c.packageName)
                 && !VirtualCore.get().uninstallPackageAsUser(c.packageName, c.userId))
             throw new IllegalStateException("引擎未能删除分身，保留记录以便重试。");
